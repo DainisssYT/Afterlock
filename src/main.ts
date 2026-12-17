@@ -521,8 +521,8 @@ function collectStaticObjectiveMarkers(
     const core = name.includes("core");
     markers.push({
       kind,
-      x: position.left_relative + (core ? 0.15 : 0.05),
-      y: position.top_relative + (core ? 0.04 : 0.05),
+      x: position.left_relative,
+      y: position.top_relative,
     });
   }
   return markers;
@@ -532,8 +532,8 @@ function collectStaticMapMarkers(
   entities: DeadlockMapEntities | null | undefined,
   neutralCamps: StaticNeutralCamp[] | null | undefined,
 ): StaticMapMarker[] {
-  if (!entities) return [];
   const markers: StaticMapMarker[] = [];
+  const mapEntities = entities ?? {};
   const categories: Array<[keyof DeadlockMapEntities, string]> = [
     ["crates", "wooden_crate"],
     ["tough_crates", "metal_crate"],
@@ -554,7 +554,7 @@ function collectStaticMapMarkers(
   ];
 
   for (const [category, kind] of categories) {
-    const entries = entities[category];
+    const entries = mapEntities[category];
     if (!Array.isArray(entries)) continue;
     for (const entry of entries) {
       const position = entry?.position;
@@ -585,7 +585,7 @@ function collectStaticMapMarkers(
 }
 
 function isMapLayerEnabled(kind: string): boolean {
-  if (["wooden_crate", "metal_crate", "golden_statue", "breakable", "healing_snack", "soul_bag", "rejuvenator"].includes(kind)) {
+  if (["wooden_crate", "metal_crate", "crate", "golden_statue", "breakable", "healing_snack", "soul_bag", "rejuvenator"].includes(kind)) {
     return mapLayerVisibility.props;
   }
   if (kind === "trooper" || kind === "neutral" || kind === "neutral_camp") return mapLayerVisibility.troopers;
@@ -620,7 +620,7 @@ function drawMapSymbol(
   context.strokeStyle = "#101820";
   context.lineWidth = 1.4;
 
-  if (kind === "wooden_crate" || kind === "metal_crate" || kind === "breakable") {
+  if (kind === "wooden_crate" || kind === "metal_crate" || kind === "crate" || kind === "breakable") {
     const size = kind === "metal_crate" ? 5.2 : 4.7;
     context.fillRect(-size, -size, size * 2, size * 2);
     context.strokeRect(-size, -size, size * 2, size * 2);
@@ -647,6 +647,7 @@ function drawMapSymbol(
     const labels: Record<string, string> = {
       guardian: "G", walker: "W", base_guardian: "BG", shrine: "S",
       patron: "P", mid_boss: "MB", objective: "O", urn: "U", sinners_sacrifice: "SS",
+      crate: "BOX",
       neutral_camp: "C",
       urn_pad: "UP", urn_spawn: "U", rejuvenator: "R", healing_snack: "+",
       soul_bag: "$", shop: "SH", base_sentry: "BS", bell: "B",
