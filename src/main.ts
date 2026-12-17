@@ -479,7 +479,7 @@ function renderPlayerMapLegend(): void {
   }
 
   const objectLegend = [
-    { symbol: "■", label: "Wood box", colour: "#ad835b" },
+    { symbol: "■", label: "Wood box / box", colour: "#ad835b" },
     { symbol: "▦", label: "Metal box", colour: "#aebac4" },
     { symbol: "◆", label: "Golden statue", colour: "#f0c64c" },
     { symbol: "●", label: "Trooper", colour: "#55C0D5" },
@@ -680,7 +680,7 @@ function drawMapObjects(
     if (!isMapLayerEnabled(marker.kind)) continue;
     const point = project(marker.x, marker.y);
     if (!point) continue;
-    const colour = marker.kind === "wooden_crate" ? "#ad835b"
+    const colour = marker.kind === "wooden_crate" || marker.kind === "crate" ? "#ad835b"
       : marker.kind === "metal_crate" ? "#aebac4"
       : marker.kind === "golden_statue" ? "#f0c64c"
       : marker.kind.startsWith("urn_") ? "#f3c65a"
@@ -708,7 +708,11 @@ function drawMapObjects(
     const point = project(object.x, object.y);
     if (!point) continue;
     let colour = getMapTeamColour(object.team_num);
-    if (object.kind === "guardian" || object.kind === "walker" ||
+    if (object.kind === "crate" || object.kind === "breakable") {
+      colour = "#ad835b";
+    } else if (object.kind === "golden_statue") {
+      colour = "#f0c64c";
+    } else if (object.kind === "guardian" || object.kind === "walker" ||
         object.kind === "base_guardian" || object.kind === "shrine") {
       colour = getMapTeamColour(object.team_num);
     } else if (object.kind === "neutral" || object.kind === "mid_boss") {
