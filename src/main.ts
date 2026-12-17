@@ -228,6 +228,8 @@ let isBusy = false;
 let currentPlayerSnapshots: PlayerSnapshot[] = [];
 let currentMapObjectSnapshots: MapObjectSnapshot[] = [];
 let currentStaticMapMarkers: StaticMapMarker[] = [];
+let staticMapEntityDataAvailable = false;
+let urnTrackingAvailable = false;
 let mapLayerVisibility = {
   props: true,
   troopers: true,
@@ -681,6 +683,16 @@ function drawMapObjects(
   return drawn;
 }
 
+function describeLoadedMapAssets(versionLabel: string): string {
+  const interactableStatus = staticMapEntityDataAvailable
+    ? currentStaticMapMarkers.length.toLocaleString() + " static positions loaded"
+    : "static interactable positions unavailable in this asset build";
+  const urnStatus = urnTrackingAvailable ? "Urn carrier tracking available" : "Urn carrier tracking unavailable (Boon data catalog missing)";
+  return "Deadlock game-file map assets v" + versionLabel +
+    " via Deadlock API. Player X/Y uses the game's world-to-minimap transform; the replay build is shown separately. " +
+    interactableStatus + ". " + urnStatus + ".";
+}
+
 async function fetchJson<T>(url: string): Promise<T> {
   const response = await fetch(url, { headers: { Accept: "application/json" } });
   if (!response.ok) throw new Error("Map service returned HTTP " + response.status + ".");
@@ -742,8 +754,7 @@ async function loadDeadlockMapAssets(): Promise<void> {
     mapLoadMessage.hidden = true;
     mapPreviewBadge.textContent = "TOP-DOWN GAME MAP";
     const versionLabel = deadlockMapAssetVersion === null ? "latest" : String(deadlockMapAssetVersion);
-    mapSourceText.textContent = "Deadlock game-file map assets v" + versionLabel +
-      " via Deadlock API. Player X/Y uses the game's minimap transform; the replay build is shown separately.";
+    mapSourceText.textContent = describeLoadedMapAssets(versionLabel);
     renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
     return;
   }
@@ -777,6 +788,7 @@ async function loadDeadlockMapAssets(): Promise<void> {
     }
 
     const images = data.images;
+    staticMapEntityDataAvailable = data.entities !== null && data.entities !== undefined;
     currentStaticMapMarkers = collectStaticMapMarkers(data.entities, data.neutral_camps);
     const baseUrl = getTrustedMapImageUrl(images?.mid) ?? getTrustedMapImageUrl(images?.minimap);
     if (!baseUrl) throw new Error("The map service did not provide a trusted top-down map layer.");
@@ -814,8 +826,7 @@ async function loadDeadlockMapAssets(): Promise<void> {
     mapLoadMessage.hidden = true;
     mapPreviewBadge.textContent = "TOP-DOWN GAME MAP";
     const versionLabel = clientVersion === null ? "latest" : String(clientVersion);
-    mapSourceText.textContent = "Deadlock game-file map assets v" + versionLabel +
-      " via Deadlock API. Player X/Y uses the game's minimap transform; the replay build is shown separately.";
+    mapSourceText.textContent = describeLoadedMapAssets(versionLabel);
     renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
   })().catch((error: unknown) => {
     if (isCurrentMapLoad(loadGeneration, mapLoadGeneration)) showMapLoadError(error);
@@ -1261,6 +1272,7 @@ function renderReport(report: ReplayPreflightReport): void {
 
   currentPlayerSnapshots = report.player_snapshots;
   currentMapObjectSnapshots = Array.isArray(report.map_object_snapshots) ? report.map_object_snapshots : [];
+  urnTrackingAvailable = report.urn_tracking_available === true;
   invalidatePlayerTrailCache();
   replayTickIntervalSeconds = Number.isFinite(report.tick_interval_seconds) && report.tick_interval_seconds > 0
     ? report.tick_interval_seconds
