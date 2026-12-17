@@ -234,7 +234,7 @@ let isBusy = false;
 let currentPlayerSnapshots: PlayerSnapshot[] = [];
 let currentMapObjectSnapshots: MapObjectSnapshot[] = [];
 let currentStaticMapMarkers: StaticMapMarker[] = [];
-let currentStaticObjectiveMarkers: Array<{ kind: string; x: number; y: number }> = [];
+let currentStaticObjectiveMarkers: Array<{ kind: string; x: number; y: number; team: number | null }> = [];
 let staticMapEntityDataAvailable = false;
 let urnTrackingAvailable = false;
 let mapLayerVisibility = {
@@ -507,22 +507,25 @@ function renderPlayerMapLegend(): void {
 
 function collectStaticObjectiveMarkers(
   positions: Record<string, StaticObjectivePosition> | null | undefined,
-): Array<{ kind: string; x: number; y: number }> {
+): Array<{ kind: string; x: number; y: number; team: number | null }> {
   if (!positions) return [];
-  const markers: Array<{ kind: string; x: number; y: number }> = [];
+  const markers: Array<{ kind: string; x: number; y: number; team: number | null }> = [];
   for (const [key, position] of Object.entries(positions)) {
     if (!Number.isFinite(position?.left_relative) || !Number.isFinite(position?.top_relative)) continue;
     const name = key.toLowerCase();
-    const kind = name.includes("shrine") ? "shrine"
-      : name.includes("walker") ? "walker"
-      : name.includes("guardian") ? "guardian"
+    const tier = name.match(/tier([123])/);
+    const kind = name.includes("shrine") || tier?.[1] === "3" ? "shrine"
+      : name.includes("walker") || tier?.[1] === "2" ? "walker"
+      : name.includes("guardian") || tier?.[1] === "1" ? "guardian"
       : name.includes("patron") || name.includes("core") ? "patron"
       : name.includes("mid_boss") || name.includes("midboss") ? "mid_boss"
       : "objective";
+    const teamMatch = name.match(/team([0-9]+)/);
     markers.push({
       kind,
       x: position.left_relative,
       y: position.top_relative,
+      team: teamMatch ? Number(teamMatch[1]) : null,
     });
   }
   return markers;
@@ -698,7 +701,7 @@ function drawMapObjects(
     };
     context.save();
     context.globalAlpha = 0.52;
-    drawMapSymbol(context, point.x, point.y, marker.kind, "#e5c46e");
+    drawMapSymbol(context, point.x, point.y, marker.kind, getMapTeamColour(marker.team));
     context.restore();
     drawn += 1;
   }
