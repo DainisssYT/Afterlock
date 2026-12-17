@@ -174,6 +174,11 @@ let lastPlaybackFrameMs: number | undefined;
 let playbackElapsedSeconds = 0;
 let playbackSpeed = 1;
 let replayTickIntervalSeconds = 1 / 64;
+let playerTrailCanvas: HTMLCanvasElement | null = null;
+let playerTrailContext: CanvasRenderingContext2D | null = null;
+let playerTrailCacheIndex = -1;
+let playerTrailCacheKey = "";
+let playerTrailLastPoints = new Map<number, { x: number; y: number; time: number }>();
 let toastTimeout: number | undefined;
 
 function setStatus(message: string): void {
@@ -205,7 +210,7 @@ function showBusy(fileName: string): void {
   results.hidden = true;
   analysisState.hidden = false;
   byId<HTMLHeadingElement>("analysis-title").textContent = `Inspecting ${fileName}`;
-  analysisProgress.textContent = "Reading replay metadata, events and one-second player snapshots…";
+  analysisProgress.textContent = "Reading replay metadata and preloading player positions at up to 10 samples per second…";
   matchContext.textContent = "ANALYSING REPLAY";
   clearButton.disabled = true;
   setStatus("The replay is being inspected locally. Anonymous player samples stay on this computer.");
@@ -531,6 +536,111 @@ async function loadDeadlockMapAssets(): Promise<void> {
   return deadlockMapAssetsPromise;
 }
 
+function invalidatePlayerTrailCache(): void {
+  playerTrailCacheIndex = -1;
+  playerTrailCacheKey = "";
+  playerTrailLastPoints.clear();
+  if (playerTrailContext && playerTrailCanvas) {
+    playerTrailContext.clearRect(0, 0, playerTrailCanvas.width, playerTrailCanvas.height);
+  }
+}
+
+function updatePlayerTrailCache(
+  index: number,
+  canvasWidth: number,
+  canvasHeight: number,
+  pixelRatio: number,
+  viewport: { x: number; y: number; width: number; height: number },
+): HTMLCanvasElement | null {
+  if (!playerTrailCanvas) {
+    playerTrailCanvas = document.createElement("canvas");
+    playerTrailContext = playerTrailCanvas.getContext("2d");
+  }
+  const trailContext = playerTrailContext;
+  if (!trailContext || !playerTrailCanvas) return null;
+
+  const pixelWidth = Math.round(canvasWidth * pixelRatio);
+  const pixelHeight = Math.round(canvasHeight * pixelRatio);
+  const cacheKey = [
+    pixelWidth, pixelHeight, pixelRatio,
+    viewport.x, viewport.y, viewport.width, viewport.height,
+  ].join(":");
+  if (cacheKey !== playerTrailCacheKey) {
+    playerTrailCanvas.width = pixelWidth;
+    playerTrailCanvas.height = pixelHeight;
+    playerTrailCacheKey = cacheKey;
+    playerTrailCacheIndex = -1;
+    playerTrailLastPoints.clear();
+  }
+
+  if (index < playerTrailCacheIndex) {
+    trailContext.clearRect(0, 0, pixelWidth, pixelHeight);
+    playerTrailCacheIndex = -1;
+    playerTrailLastPoints.clear();
+  }
+
+  if (index <= playerTrailCacheIndex) return playerTrailCanvas;
+
+  trailContext.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  trailContext.save();
+  trailContext.beginPath();
+  trailContext.rect(viewport.x, viewport.y, viewport.width, viewport.height);
+  trailContext.clip();
+
+  for (let snapshotIndex = playerTrailCacheIndex + 1;
+    snapshotIndex <= index && snapshotIndex < currentPlayerSnapshots.length;
+    snapshotIndex += 1) {
+    const sample = currentPlayerSnapshots[snapshotIndex];
+    const seenSlots = new Set<number>();
+
+    for (const player of sample.players) {
+      seenSlots.add(player.slot);
+      if (!hasWorldPosition(player)) {
+        playerTrailLastPoints.delete(player.slot);
+        continue;
+      }
+
+      const point = projectWorldPosition(
+        player.x as number,
+        player.y as number,
+        deadlockMapRadius,
+        viewport,
+      );
+      if (!point) {
+        playerTrailLastPoints.delete(player.slot);
+        continue;
+      }
+
+      const previous = playerTrailLastPoints.get(player.slot);
+      if (previous && sample.time_seconds - previous.time <= 3.5) {
+        trailContext.beginPath();
+        trailContext.strokeStyle = PLAYER_COLOURS[player.slot % PLAYER_COLOURS.length];
+        trailContext.globalAlpha = 0.38;
+        trailContext.lineWidth = 2.2;
+        trailContext.lineCap = "round";
+        trailContext.lineJoin = "round";
+        trailContext.moveTo(previous.x, previous.y);
+        trailContext.lineTo(point.x, point.y);
+        trailContext.stroke();
+      }
+      playerTrailLastPoints.set(player.slot, {
+        x: point.x,
+        y: point.y,
+        time: sample.time_seconds,
+      });
+    }
+
+    for (const slot of playerTrailLastPoints.keys()) {
+      if (!seenSlots.has(slot)) playerTrailLastPoints.delete(slot);
+    }
+  }
+
+  trailContext.restore();
+  trailContext.globalAlpha = 1;
+  playerTrailCacheIndex = Math.min(index, currentPlayerSnapshots.length - 1);
+  return playerTrailCanvas;
+}
+
 function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[index]?.time_seconds ?? 0): void {
   if (!deadlockMapAssetsReady || playerMapCanvas.hidden) return;
   const rect = playerMapCanvas.getBoundingClientRect();
@@ -565,38 +675,14 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
   context.rect(viewport.x, viewport.y, viewport.width, viewport.height);
   context.clip();
 
-  const trails = new Map<number, Array<{ x: number; y: number; time: number }>>();
-  for (let snapshotIndex = 0; snapshotIndex <= index; snapshotIndex += 1) {
-    const sample = currentPlayerSnapshots[snapshotIndex];
-    for (const player of sample.players) {
-      if (!hasWorldPosition(player) || !project(player.x as number, player.y as number)) continue;
-      const trail = trails.get(player.slot) ?? [];
-      trail.push({ x: player.x as number, y: player.y as number, time: sample.time_seconds });
-      trails.set(player.slot, trail);
-    }
-  }
-
-  for (const [slot, points] of trails) {
-    if (points.length < 2) continue;
-    context.strokeStyle = PLAYER_COLOURS[slot % PLAYER_COLOURS.length];
-    context.globalAlpha = 0.38;
-    context.lineWidth = 2.2;
-    context.lineCap = "round";
-    context.lineJoin = "round";
-    context.beginPath();
-    let penDown = false;
-    let previousTime = 0;
-    for (const point of points) {
-      const projected = project(point.x, point.y);
-      if (!projected) { penDown = false; continue; }
-      if (!penDown || point.time - previousTime > 3.5) context.moveTo(projected.x, projected.y);
-      else context.lineTo(projected.x, projected.y);
-      penDown = true;
-      previousTime = point.time;
-    }
-    context.stroke();
-    context.globalAlpha = 1;
-  }
+  const trailCanvas = updatePlayerTrailCache(
+    index,
+    rect.width,
+    rect.height,
+    pixelRatio,
+    viewport,
+  );
+  if (trailCanvas) context.drawImage(trailCanvas, 0, 0, rect.width, rect.height);
 
   const currentPlayers = snapshot
     ? displayedPlayers.filter((player) =>
@@ -865,6 +951,7 @@ function renderReport(report: ReplayPreflightReport): void {
   );
 
   currentPlayerSnapshots = report.player_snapshots;
+  invalidatePlayerTrailCache();
   replayTickIntervalSeconds = Number.isFinite(report.tick_interval_seconds) && report.tick_interval_seconds > 0
     ? report.tick_interval_seconds
     : 1 / 64;
@@ -945,6 +1032,7 @@ function clearReplay(): void {
   stopPlayback();
   currentPlayerSnapshots = [];
   currentSnapshotIndex = 0;
+  invalidatePlayerTrailCache();
   mapLoadGeneration += 1;
   deadlockMapAssetsPromise = null;
   currentReplayMapName = "";
