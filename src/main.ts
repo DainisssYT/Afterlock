@@ -702,13 +702,14 @@ function drawMapObjects(
 }
 
 function describeLoadedMapAssets(versionLabel: string): string {
+  const objectiveStatus = currentStaticObjectiveMarkers.length.toLocaleString() + " static objective locations";
   const interactableStatus = staticMapEntityDataAvailable
-    ? currentStaticMapMarkers.length.toLocaleString() + " static positions loaded"
+    ? currentStaticMapMarkers.length.toLocaleString() + " static interactable/camp locations"
     : "static interactable positions unavailable in this asset build";
   const urnStatus = urnTrackingAvailable ? "Urn carrier tracking available" : "Urn carrier tracking unavailable (Boon data catalog missing)";
   return "Deadlock game-file map assets v" + versionLabel +
     " via Deadlock API. Player X/Y uses the game's world-to-minimap transform; the replay build is shown separately. " +
-    interactableStatus + ". " + urnStatus + ".";
+    objectiveStatus + "; " + interactableStatus + ". " + urnStatus + ".";
 }
 
 async function fetchJson<T>(url: string): Promise<T> {
