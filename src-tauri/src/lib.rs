@@ -263,7 +263,7 @@ impl MapObjectKeys {
 fn map_object_kind(class_name: &str) -> Option<&'static str> {
     match class_name {
         "CNPC_Trooper" => Some("trooper"),
-        "CNPC_TrooperNeutral" => Some("neutral"),
+        "CNPC_TrooperNeutral" | "CNPC_TrooperNeutralNodeMover" => Some("neutral"),
         "CNPC_TrooperBoss" => Some("guardian"),
         "CNPC_Boss_Tier2" => Some("walker"),
         "CNPC_BarrackBoss" => Some("base_guardian"),
