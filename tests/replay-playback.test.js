@@ -47,10 +47,10 @@ test("player positions interpolate continuously between one-second samples", () 
   assert.deepEqual(interpolatePlayerPositions(samples, 1), samples[1].players);
 });
 
-test("player positions interpolate smoothly between denser 10 Hz samples", () => {
-  const samples = Array.from({ length: 11 }, (_, index) => ({
-    time_seconds: index / 10,
-    players: [{ slot: 2, x: index * 10, y: index * 5 }],
+test("player positions interpolate smoothly between denser 30 Hz samples", () => {
+  const samples = Array.from({ length: 31 }, (_, index) => ({
+    time_seconds: index / 30,
+    players: [{ slot: 2, x: index * (100 / 30), y: index * (50 / 30) }],
   }));
   assert.deepEqual(interpolatePlayerPositions(samples, 0.05), [
     { slot: 2, x: 5, y: 2.5 },
@@ -83,7 +83,7 @@ test("missing height remains unknown instead of being treated as ground level", 
   ]);
 });
 
-test("live map objects interpolate smoothly between 5 Hz samples", () => {
+test("live map objects interpolate smoothly between 10 Hz samples", () => {
   const snapshots = [
     {
       time_seconds: 0,
@@ -93,14 +93,14 @@ test("live map objects interpolate smoothly between 5 Hz samples", () => {
       }],
     },
     {
-      time_seconds: 0.2,
+      time_seconds: 0.1,
       objects: [{
         entity_index: 42, entity_serial: 3, kind: "trooper",
         x: 20, y: 30, z: 40, team_num: 2, health: 80, max_health: 100,
       }],
     },
   ];
-  assert.deepEqual(interpolateMapObjects(snapshots, 0.1), [{
+  assert.deepEqual(interpolateMapObjects(snapshots, 0.05), [{
     entity_index: 42, entity_serial: 3, kind: "trooper",
     x: 10, y: 20, z: 30, team_num: 2, health: 100, max_health: 100,
   }]);
