@@ -41,6 +41,9 @@ export function interpolatePlayerPositions(snapshots, timeSeconds) {
       ...player,
       x: player.x + (later.x - player.x) * progress,
       y: player.y + (later.y - player.y) * progress,
+      z: Number.isFinite(player.z) && Number.isFinite(later.z)
+        ? player.z + (later.z - player.z) * progress
+        : player.z ?? null,
     };
   });
 }
