@@ -518,7 +518,6 @@ function collectStaticObjectiveMarkers(
       : name.includes("patron") || name.includes("core") ? "patron"
       : name.includes("mid_boss") || name.includes("midboss") ? "mid_boss"
       : "objective";
-    const core = name.includes("core");
     markers.push({
       kind,
       x: position.left_relative,
