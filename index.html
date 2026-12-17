@@ -213,7 +213,7 @@
         <h2>How to load a replay</h2>
         <p>Drag a Deadlock replay file from Windows Explorer or your Linux file manager and drop it anywhere inside the Afterlock window.</p>
         <p>This build accepts uncompressed <code>.dem</code> files, Zstandard-compressed files, and BZip2-compressed files such as older <code>.dem.bz2</code> downloads. It detects compression from the file contents, not the extension, and decompresses to a temporary local file. The original replay is not modified or uploaded. Decompressed files larger than 2 GiB are rejected.</p>
-        <p class="dialog-note">The native Open-file picker and decompression library are deferred so we do not add dependencies without first checking the Stage 0 parser requirements.</p>
+        <p class="dialog-note">The native Open-file picker is still deferred; use drag-and-drop for now. Compressed replays are decompressed locally and are never uploaded.</p>
         <button class="button button-primary dialog-done" type="button" id="close-help">Got it</button>
       </dialog>
     </div>
