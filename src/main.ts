@@ -804,7 +804,7 @@ function advancePlaybackFrame(nowMs: number): void {
   const nextIndex = Math.max(currentSnapshotIndex, targetIndex);
 
   if (nextIndex !== currentSnapshotIndex) {
-    renderPlayerSnapshot(nextIndex, true);
+    renderPlayerSnapshot(nextIndex, true, false);
   }
 
   renderPlayerMap(nextIndex, playbackElapsedSeconds);
@@ -833,7 +833,7 @@ function startPlayback(): void {
   playbackFrameHandle = window.requestAnimationFrame(advancePlaybackFrame);
 }
 
-function renderPlayerSnapshot(index: number, keepPlaybackClock = false): void {
+function renderPlayerSnapshot(index: number, keepPlaybackClock = false, renderMap = true): void {
   playerSnapshotRows.replaceChildren();
   const lastIndex = Math.max(0, currentPlayerSnapshots.length - 1);
   currentSnapshotIndex = Math.max(0, Math.min(index, lastIndex));
@@ -854,7 +854,7 @@ function renderPlayerSnapshot(index: number, keepPlaybackClock = false): void {
     cell.textContent = "No player controller / pawn samples were found in this replay.";
     row.append(cell);
     playerSnapshotRows.append(row);
-    renderPlayerMap(0, 0);
+    if (renderMap) renderPlayerMap(0, 0);
     updateReplayTimeline(0);
     updatePlaybackButton();
     return;
@@ -888,7 +888,7 @@ function renderPlayerSnapshot(index: number, keepPlaybackClock = false): void {
     playerSnapshotRows.append(row);
   }
 
-  renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
+  if (renderMap) renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
   updateReplayTimeline(snapshot.time_seconds);
   updatePlaybackButton();
 }
