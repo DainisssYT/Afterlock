@@ -165,6 +165,12 @@ struct ReplayProgress {
     player_snapshot_count: u64,
 }
 
+fn normalize_replay_map_name(map_name: Option<String>) -> String {
+    map_name
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "UNKNOWN".to_string())
+}
+
 fn sample_interval_ticks(tick_interval_seconds: f64) -> i32 {
     if tick_interval_seconds.is_finite() && tick_interval_seconds > 0.0 {
         (1.0 / tick_interval_seconds).round().max(1.0) as i32
@@ -269,7 +275,7 @@ fn inspect_replay_file(
     let map_name = {
         let header = parser.file_header()
             .map_err(|error| format!("Could not read replay metadata: {error}"))?;
-        format!("{:?}", header.map_name)
+        normalize_replay_map_name(header.map_name)
     };
     let build_number = {
         let header = parser.file_header()
@@ -569,6 +575,19 @@ fn inspect_replay_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_map_name_is_serialized_as_plain_name_not_option_debug_text() {
+        assert_eq!(
+            normalize_replay_map_name(Some("start".to_string())),
+            "start"
+        );
+        assert_eq!(normalize_replay_map_name(None), "UNKNOWN");
+        assert_eq!(
+            normalize_replay_map_name(Some("   ".to_string())),
+            "UNKNOWN"
+        );
+    }
 
     #[test]
     fn game_rules_entities_are_included_in_schema_inventory() {
