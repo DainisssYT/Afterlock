@@ -54,7 +54,7 @@ interface ReplayProgress {
 const byId = <T extends HTMLElement>(id: string): T => {
   const element = document.getElementById(id);
   if (!element) {
-    throw new Error(\`Required UI element #\${id} was not found.\`);
+    throw new Error(`Required UI element #${id} was not found.`);
   }
   return element as T;
 };
@@ -96,7 +96,7 @@ function showBusy(fileName: string): void {
   dropState.hidden = true;
   results.hidden = true;
   analysisState.hidden = false;
-  byId<HTMLHeadingElement>("analysis-title").textContent = \`Inspecting \${fileName}\`;
+  byId<HTMLHeadingElement>("analysis-title").textContent = `Inspecting ${fileName}`;
   analysisProgress.textContent = "Reading replay metadata, events, and sampled entity fields…";
   matchContext.textContent = "ANALYSING REPLAY";
   clearButton.disabled = true;
@@ -218,14 +218,14 @@ function renderReport(report: ReplayPreflightReport): void {
   clearButton.disabled = false;
   matchContext.textContent = "REPLAY SCAN COMPLETE";
   setStatus(
-    \`Scanned in \${(report.parse_duration_ms / 1000).toFixed(1)}s. \${report.field_sample_count.toLocaleString()} field samples collected.\`,
+    `Scanned in ${(report.parse_duration_ms / 1000).toFixed(1)}s. ${report.field_sample_count.toLocaleString()} field samples collected.`,
   );
 
   byId<HTMLHeadingElement>("result-file").textContent = report.file_name;
   byId<HTMLSpanElement>("metric-map").textContent = report.map_name || "Unknown";
   byId<HTMLSpanElement>("metric-build").textContent = report.build_number || "Unknown";
   byId<HTMLSpanElement>("metric-duration").textContent = report.duration_seconds
-    ? \`\${report.duration_seconds}s\`
+    ? `${report.duration_seconds}s`
     : "Unknown";
   byId<HTMLSpanElement>("metric-snapshots").textContent =
     report.snapshots_scanned.toLocaleString();
@@ -272,7 +272,7 @@ function renderReport(report: ReplayPreflightReport): void {
   }
 
   byId<HTMLParagraphElement>("report-note").textContent =
-    \`\${report.notes} Entity fields are sampled every \${report.field_sample_interval} parser ticks; field presence is evidence of decoding, not semantic validation.\`;
+    `${report.notes} Entity fields are sampled every ${report.field_sample_interval} parser ticks; field presence is evidence of decoding, not semantic validation.`;
   byId<HTMLSpanElement>("result-status").textContent = "SCAN COMPLETE";
 }
 
@@ -361,7 +361,7 @@ if ("__TAURI_INTERNALS__" in window) {
   void listen<ReplayProgress>("replay-progress", (event) => {
     if (isBusy) {
       analysisProgress.textContent =
-        \`Scanned \${event.payload.snapshots_scanned.toLocaleString()} snapshots; sampled \${event.payload.field_sample_count.toLocaleString()} times…\`;
+        `Scanned ${event.payload.snapshots_scanned.toLocaleString()} snapshots; sampled ${event.payload.field_sample_count.toLocaleString()} times…`;
     }
   });
 } else {
