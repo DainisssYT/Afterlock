@@ -18,8 +18,8 @@
   - Counts raw event names and reports event counts.
   - Streams entity snapshots and reports peak **active** entity counts by class.
   - Every 256 parser snapshots, samples currently active entities of relevant classes and resolves their decoded field paths and primitive value types using the class serializer.
-- Samples anonymous player controller slots about once per second, following hero-pawn/pawn handles and exposing candidate team, hero ID, position, health, life-state, current-currency and spent-currency values in a local scrubber.
-- Computes player sample times from the replay playback duration/tick count; positions combine Source 2 cell coordinates with in-cell offsets using Boon's world-position helper.
+- Samples anonymous player controller slots at approximately 10 Hz (replay tick-rate adapted), following hero-pawn/pawn handles and exposing candidate team, hero ID, position, health, life-state, current-currency and spent-currency values in a local scrubber. The full sampled replay timeline is preloaded into memory before playback.
+- Computes player sample times from the replay playback duration/tick count; positions combine Source 2 cell coordinates with in-cell offsets using Boon's world-position helper. Map markers interpolate between these denser samples; movement trails are incrementally cached so playback does not rebuild the entire history every display frame.
   - Unions legacy game-event key names without returning event values.
   - Emits progress updates.
 - Zstandard and BZip2 signature detection independent of extension, with streaming decompression into a temporary local file. A 2 GiB decompressed-size limit protects local disk space.
