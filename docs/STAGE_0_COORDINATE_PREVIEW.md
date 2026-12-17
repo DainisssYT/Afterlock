@@ -26,3 +26,8 @@ No camps, crates, snacks, troopers, objectives, Urn, statues, mistakes, or other
 5. For actual map alignment, keep the separate five-position transform check outstanding until the coordinate transform and authorized map background are known.
 
 Do not mark Stage 0 complete based only on this view. The ten in-game value comparisons, five map-position comparisons, entity-layer inspection, game-mode mapping, and map-art rights checks remain separate gates.
+
+
+## Installed app version
+
+The top bar displays the installed Afterlock version using Tauri's runtime app-version API. Release automation updates `src-tauri/tauri.conf.json` before bundling, so the displayed version follows the actual installer version instead of a separately hard-coded frontend constant. Browser previews show `DEV` because they are not running as the installed desktop application.

@@ -1,6 +1,7 @@
 import "./style.css";
 
 import { invoke } from "@tauri-apps/api/core";
+import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
@@ -81,6 +82,7 @@ const byId = <T extends HTMLElement>(id: string): T => {
   return element as T;
 };
 
+const appVersionLabel = byId<HTMLSpanElement>("app-version");
 const statusLine = byId<HTMLSpanElement>("status-line");
 const matchContext = byId<HTMLSpanElement>("match-context");
 const dropTarget = byId<HTMLElement>("drop-target");
@@ -104,6 +106,26 @@ const replayTimelineTime = byId<HTMLSpanElement>("replay-timeline-time");
 
 byId<HTMLImageElement>("info-icon").src = infoIcon;
 byId<HTMLImageElement>("route-icon").src = routeIcon;
+
+function loadInstalledVersion(): void {
+  if (!("__TAURI_INTERNALS__" in window)) {
+    appVersionLabel.textContent = "DEV";
+    appVersionLabel.title = "Browser preview; the desktop version is available in the installed app.";
+    return;
+  }
+
+  void getVersion()
+    .then((version) => {
+      appVersionLabel.textContent = "v" + version;
+      appVersionLabel.title = "Installed Afterlock version " + version;
+    })
+    .catch(() => {
+      appVersionLabel.textContent = "VERSION UNKNOWN";
+      appVersionLabel.title = "The installed app version could not be read.";
+    });
+}
+
+loadInstalledVersion();
 
 interface WorldBounds {
   minX: number;
