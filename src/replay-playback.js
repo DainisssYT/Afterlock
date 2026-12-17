@@ -76,9 +76,6 @@ export function interpolateMapObjects(snapshots, timeSeconds) {
       x: object.x + (later.x - object.x) * progress,
       y: object.y + (later.y - object.y) * progress,
       z: object.z + (later.z - object.z) * progress,
-      team_num: later.team_num ?? object.team_num,
-      health: later.health ?? object.health,
-      max_health: later.max_health ?? object.max_health,
     };
   });
 }
