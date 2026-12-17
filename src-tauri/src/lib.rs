@@ -92,7 +92,14 @@ fn sample_interval_ticks(tick_interval_seconds: f64) -> i32 {
 }
 
 fn optional_i64(entity: &boon::Entity, key: Option<u64>) -> Option<i64> {
-    key.map(|resolved| entity.get_i64(Some(resolved)))
+    key.filter(|resolved| entity.fields.contains_key(resolved))
+        .map(|resolved| entity.get_i64(Some(resolved)))
+}
+
+fn has_fields(entity: &boon::Entity, keys: &[Option<u64>; 3]) -> bool {
+    keys.iter().all(|key| {
+        key.is_some_and(|resolved| entity.fields.contains_key(&resolved))
+    })
 }
 
 #[tauri::command]
@@ -361,8 +368,8 @@ fn inspect_replay_file(
                     });
 
                 let position = pawn.and_then(|player_pawn| {
-                    if pawn_cell_keys.iter().all(Option::is_some)
-                        && pawn_offset_keys.iter().all(Option::is_some)
+                    if has_fields(player_pawn, &pawn_cell_keys)
+                        && has_fields(player_pawn, &pawn_offset_keys)
                     {
                         let [x, y, _z] = boon::world_position(
                             player_pawn,
