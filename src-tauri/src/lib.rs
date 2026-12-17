@@ -632,7 +632,7 @@ mod tests {
         let mut output = Vec::new();
 
         copy_decompressed_with_limit(&input[..], &mut output, 4, "4 byte").unwrap();
-        assert_eq!(output, input);
+        assert_eq!(output.as_slice(), &input[..]);
     }
 
     #[test]
