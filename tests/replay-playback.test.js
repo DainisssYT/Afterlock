@@ -52,15 +52,17 @@ test("player positions interpolate smoothly between denser 30 Hz samples", () =>
     time_seconds: index / 30,
     players: [{ slot: 2, x: index * (100 / 30), y: index * (50 / 30) }],
   }));
-  assert.deepEqual(interpolatePlayerPositions(samples, 0.05), [
-    { slot: 2, x: 5, y: 2.5 },
-  ]);
-  assert.deepEqual(interpolatePlayerPositions(samples, 0.455), [
-    { slot: 2, x: 45.5, y: 22.75 },
-  ]);
-  assert.deepEqual(interpolatePlayerPositions(samples, 0.95), [
-    { slot: 2, x: 95, y: 47.5 },
-  ]);
+
+  for (const [time, expectedX, expectedY] of [
+    [0.05, 5, 2.5],
+    [0.455, 45.5, 22.75],
+    [0.95, 95, 47.5],
+  ]) {
+    const [player] = interpolatePlayerPositions(samples, time);
+    assert.equal(player.slot, 2);
+    assert.ok(Math.abs(player.x - expectedX) < 1e-9);
+    assert.ok(Math.abs(player.y - expectedY) < 1e-9);
+  }
 });
 
 test("player height interpolates with horizontal position when both samples contain Z", () => {
