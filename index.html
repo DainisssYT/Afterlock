@@ -50,9 +50,9 @@
               <div class="drop-icon-wrap"><img id="route-icon" alt="" /></div>
               <p class="eyebrow">LOCAL REPLAY ANALYSIS</p>
               <h2>Drop a Deadlock replay here</h2>
-              <p class="drop-copy">Start with an uncompressed <code>.dem</code> file. Afterlock reads metadata, events, entity classes, field names/types and one-second player samples.</p>
-              <div class="drop-formats"><span>.dem</span><span>Drag &amp; drop</span><span>No upload</span></div>
-              <p class="drop-footnote">The replay stays on this computer. The inspector displays anonymous slots and numeric samples only; it does not read player names or Steam IDs.</p>
+              <p class="drop-copy">Drop an uncompressed <code>.dem</code> or a compressed Valve replay download such as <code>.dem.bz2</code>. Afterlock detects the content format and decompresses locally before inspection.</p>
+              <div class="drop-formats"><span>.dem</span><span>.dem.bz2</span><span>.zst</span><span>No upload</span></div>
+              <p class="drop-footnote">The replay stays on this computer. The report uses anonymous slots and numeric samples; it contains no player names or Steam IDs, and nothing is uploaded.</p>
             </div>
             <div class="analysis-state" id="analysis-state" hidden>
               <div class="spinner"></div>
@@ -212,8 +212,8 @@
         <p class="eyebrow">STAGE 0 · LOCAL TEST</p>
         <h2>How to load a replay</h2>
         <p>Drag a Deadlock replay file from Windows Explorer or your Linux file manager and drop it anywhere inside the Afterlock window.</p>
-        <p>This build accepts uncompressed <code>.dem</code> files. It detects Zstandard-compressed files by their content signature but does not decompress them yet.</p>
-        <p class="dialog-note">The native Open-file picker and decompression library are deferred so we do not add dependencies without first checking the Stage 0 parser requirements.</p>
+        <p>This build accepts uncompressed <code>.dem</code> files, Zstandard-compressed files, and BZip2-compressed files such as older <code>.dem.bz2</code> downloads. It detects compression from the file contents, not the extension, and decompresses to a temporary local file. The original replay is not modified or uploaded. Decompressed files larger than 2 GiB are rejected.</p>
+        <p class="dialog-note">The native Open-file picker is still deferred; use drag-and-drop for now. Compressed replays are decompressed locally and are never uploaded.</p>
         <button class="button button-primary dialog-done" type="button" id="close-help">Got it</button>
       </dialog>
     </div>
