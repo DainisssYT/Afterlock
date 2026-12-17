@@ -16,7 +16,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
-# Exact pin: Boon 0.20.0 supports current Deadlock demos and the post-2026-09-29 format.
+# Exact pin: Boon 0.21.0 adds the verified Urn carrier and live entity state trackers.
 boon-deadlock = "=0.21.0"
 bzip2 = "0.5.2"
 tempfile = "3.23"
