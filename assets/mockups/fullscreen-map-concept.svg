@@ -1,0 +1,202 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img" aria-labelledby="title desc">
+  <title id="title">Afterlock full-screen replay map concept</title>
+  <desc id="desc">Original dark tactical replay-map UI mockup with top controls, map layers, twelve sample hero markers, neutral-object markers, a red mistake region, a detail panel, and a bottom replay timeline. Map geometry is illustrative only and is not the Deadlock map.</desc>
+  <defs>
+    <pattern id="grid" width="36" height="36" patternUnits="userSpaceOnUse">
+      <path d="M36 0H0V36" fill="none" stroke="#26303B" stroke-width="1" opacity=".34"/>
+      <circle cx="0" cy="0" r="1" fill="#43505E" opacity=".38"/>
+    </pattern>
+    <linearGradient id="mapShade" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1B232D"/>
+      <stop offset=".52" stop-color="#151C25"/>
+      <stop offset="1" stop-color="#10161E"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1B232D"/>
+      <stop offset="1" stop-color="#151C24"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+  </defs>
+
+  <rect width="1600" height="900" fill="#0E1116"/>
+  <rect x="0" y="0" width="1600" height="900" fill="url(#grid)" opacity=".55"/>
+
+  <!-- Floating top bar -->
+  <rect x="22" y="18" width="1556" height="70" rx="13" fill="#171C24" stroke="#303B48"/>
+  <path d="M40 34h5v38h-5z" fill="#0F73BF"/>
+  <text x="59" y="48" fill="#E8EDF2" font-family="Inter,Arial,sans-serif" font-size="17" font-weight="750" letter-spacing="1.8">AFTERLOCK</text>
+  <text x="59" y="67" fill="#8493A2" font-family="Inter,Arial,sans-serif" font-size="10" letter-spacing="1.4">MATCH REVIEW</text>
+  <path d="M220 33v39" stroke="#303B48"/>
+  <text x="244" y="48" fill="#E8EDF2" font-family="Inter,Arial,sans-serif" font-size="13" font-weight="650">Deadlock · Match overview</text>
+  <text x="244" y="67" fill="#8C9AA8" font-family="Inter,Arial,sans-serif" font-size="10">GAME VERSION  •  MAP VERSION  •  42:18</text>
+  <rect x="610" y="34" width="110" height="37" rx="8" fill="#202A35" stroke="#344252"/>
+  <text x="665" y="57" text-anchor="middle" fill="#C5D0DA" font-family="Inter,Arial,sans-serif" font-size="11">All players</text>
+  <rect x="730" y="34" width="110" height="37" rx="8" fill="#202A35" stroke="#344252"/>
+  <text x="785" y="57" text-anchor="middle" fill="#C5D0DA" font-family="Inter,Arial,sans-serif" font-size="11">All mistakes</text>
+  <rect x="850" y="34" width="104" height="37" rx="8" fill="#202A35" stroke="#344252"/>
+  <text x="902" y="57" text-anchor="middle" fill="#C5D0DA" font-family="Inter,Arial,sans-serif" font-size="11">Any severity</text>
+  <rect x="1257" y="33" width="91" height="39" rx="8" fill="#202A35" stroke="#344252"/>
+  <text x="1302" y="57" text-anchor="middle" fill="#CBD5DF" font-family="Inter,Arial,sans-serif" font-size="11">Open replay</text>
+  <rect x="1358" y="33" width="104" height="39" rx="8" fill="#0F73BF"/>
+  <text x="1410" y="57" text-anchor="middle" fill="#FFFFFF" font-family="Inter,Arial,sans-serif" font-size="11" font-weight="650">Summary</text>
+  <circle cx="1518" cy="52" r="17" fill="#202A35" stroke="#3A4654"/>
+  <path d="M1511 56v-7a7 7 0 0 1 14 0v7l3 3h-20zM1516 63a3 3 0 0 0 6 0" fill="none" stroke="#C9D3DC" stroke-width="1.5" stroke-linecap="round"/>
+
+  <!-- Map canvas -->
+  <rect x="22" y="104" width="1556" height="682" rx="14" fill="url(#mapShade)" stroke="#2D3946"/>
+  <rect x="23" y="105" width="1554" height="680" rx="13" fill="url(#grid)" opacity=".58"/>
+  <text x="48" y="132" fill="#637180" font-family="Inter,Arial,sans-serif" font-size="9" letter-spacing="1.8">TACTICAL MAP  /  SAMPLE DATA ONLY</text>
+
+  <!-- Original illustrative street/building geometry -->
+  <g fill="#202A35" stroke="#34414E" stroke-width="1.2" opacity=".86">
+    <path d="M300 164h110v78H300zM438 130h86v55h-86zM549 158h85v74h-85zM682 132h95v62h-95zM825 151h105v72H825zM967 132h86v64h-86zM1090 157h102v72h-102z"/>
+    <path d="M290 284h85v70h-85zM402 267h112v74H402zM546 284h73v62h-73zM664 261h111v77H664zM813 278h91v72h-91zM931 261h104v78H931zM1062 281h120v65h-120z"/>
+    <path d="M286 414h105v82H286zM420 393h90v78h-90zM542 410h110v70H542zM691 393h86v91h-86zM812 405h105v76H812zM951 392h82v94h-82zM1065 408h119v70h-119z"/>
+    <path d="M311 542h84v68h-84zM421 529h112v82H421zM562 540h80v72h-80zM681 523h111v83H681zM822 540h85v72h-85zM936 526h104v86H936zM1070 545h106v64h-106z"/>
+    <path d="M352 661h105v62H352zM493 651h82v71h-82zM616 663h110v56H616zM757 651h96v73h-96zM884 661h108v60H884zM1026 647h102v73h-102z"/>
+  </g>
+  <g fill="none" stroke="#4A5968" stroke-width="2" opacity=".42">
+    <path d="M262 250h930M257 375h944M264 504h924M289 632h904"/>
+    <path d="M390 120v640M532 120v640M668 120v640M812 120v640M956 120v640M1098 120v640"/>
+  </g>
+  <g fill="none" stroke="#111820" stroke-width="20" stroke-linecap="round" opacity=".9">
+    <path d="M800 146C786 242 817 290 800 383S786 550 810 744"/>
+    <path d="M257 450C410 448 519 430 660 453S965 482 1215 450"/>
+    <path d="M390 717C490 635 586 578 800 544S1044 456 1188 235"/>
+    <path d="M360 205C487 289 569 348 800 383S1084 337 1192 197"/>
+  </g>
+  <g fill="none" stroke-linecap="round" stroke-width="5" opacity=".72">
+    <path d="M800 150C785 240 817 290 800 383S788 555 810 744" stroke="#3197CA"/>
+    <path d="M257 450C410 448 519 430 660 453S965 482 1215 450" stroke="#D7A847"/>
+    <path d="M390 717C490 635 586 578 800 544S1044 456 1188 235" stroke="#43A978"/>
+    <path d="M360 205C487 289 569 348 800 383S1084 337 1192 197" stroke="#D76053"/>
+  </g>
+  <g fill="none" stroke="#A8B5C2" stroke-width="1.2" stroke-dasharray="4 9" opacity=".25">
+    <path d="M800 150C785 240 817 290 800 383S788 555 810 744"/>
+    <path d="M257 450C410 448 519 430 660 453S965 482 1215 450"/>
+  </g>
+
+  <!-- Central objective plaza -->
+  <circle cx="800" cy="445" r="88" fill="#111922" stroke="#354250" stroke-width="2"/>
+  <circle cx="800" cy="445" r="62" fill="none" stroke="#526171" stroke-dasharray="3 7"/>
+  <circle cx="800" cy="445" r="35" fill="#18232D" stroke="#617386"/>
+  <path d="M800 421v48M776 445h48" stroke="#91A4B7" stroke-width="2" opacity=".6"/>
+  <text x="800" y="495" text-anchor="middle" fill="#98A8B8" font-family="Inter,Arial,sans-serif" font-size="9" letter-spacing="1">CENTRAL OBJECTIVE</text>
+
+  <!-- Layer control card -->
+  <rect x="39" y="151" width="202" height="391" rx="11" fill="#171C24" fill-opacity=".96" stroke="#34404D"/>
+  <text x="58" y="179" fill="#E8EDF2" font-family="Inter,Arial,sans-serif" font-size="12" font-weight="700">MAP LAYERS</text>
+  <text x="220" y="179" text-anchor="end" fill="#8291A0" font-family="Inter,Arial,sans-serif" font-size="9">8 ON</text>
+  <path d="M56 194h168" stroke="#303B48"/>
+  <g font-family="Inter,Arial,sans-serif" font-size="10.5" fill="#C3CED8">
+    <circle cx="64" cy="218" r="5" fill="#56BBD0"/><text x="80" y="222">Heroes · 12 / 12</text><rect x="205" y="212" width="14" height="12" rx="6" fill="#0F73BF"/>
+    <circle cx="64" cy="254" r="5" fill="#C85C53"/><text x="80" y="258">Neutral camps</text><rect x="205" y="248" width="14" height="12" rx="6" fill="#0F73BF"/>
+    <rect x="59" y="285" width="10" height="10" rx="1" fill="#B78657"/><text x="80" y="295">Wooden crates</text><rect x="205" y="284" width="14" height="12" rx="6" fill="#0F73BF"/>
+    <rect x="59" y="321" width="10" height="10" rx="1" fill="#8597A9"/><text x="80" y="331">Metal crates</text><rect x="205" y="320" width="14" height="12" rx="6" fill="#0F73BF"/>
+    <circle cx="64" cy="362" r="6" fill="#4CA978"/><text x="80" y="366">Healing snacks</text><rect x="205" y="356" width="14" height="12" rx="6" fill="#0F73BF"/>
+    <path d="M64 390l7 7-7 7-7-7z" fill="#E9B95D"/><text x="80" y="401">Objectives</text><rect x="205" y="392" width="14" height="12" rx="6" fill="#0F73BF"/>
+    <circle cx="61" cy="434" r="2" fill="#D9E1E9"/><circle cx="67" cy="434" r="2" fill="#D9E1E9"/><text x="80" y="438">Troopers</text><rect x="205" y="428" width="14" height="12" rx="6" fill="#303B48"/>
+    <path d="M64 462l6 10h-12z" fill="#8E7AD3"/><text x="80" y="474">Soul Urn / statues</text><rect x="205" y="464" width="14" height="12" rx="6" fill="#0F73BF"/>
+  </g>
+  <path d="M56 496h168" stroke="#303B48"/>
+  <text x="58" y="521" fill="#8291A0" font-family="Inter,Arial,sans-serif" font-size="9">Toggle any layer without hiding heroes.</text>
+
+  <!-- Example camp, crate, snack, objective and map objects -->
+  <g>
+    <circle cx="492" cy="309" r="13" fill="#A9443E" stroke="#E4776A" stroke-width="2"/>
+    <circle cx="492" cy="309" r="4" fill="#1B232D"/>
+    <text x="510" y="312" fill="#7BE2A6" font-family="Inter,Arial,sans-serif" font-size="10" font-weight="700">1.2k</text>
+    <circle cx="1080" cy="570" r="13" fill="#A9443E" stroke="#E4776A" stroke-width="2"/>
+    <text x="1098" y="574" fill="#7BE2A6" font-family="Inter,Arial,sans-serif" font-size="10" font-weight="700">850</text>
+    <rect x="383" y="463" width="13" height="13" rx="2" fill="#946A46" stroke="#D2A06D" stroke-width="1.5"/>
+    <rect x="1023" y="300" width="13" height="13" rx="2" fill="#65798A" stroke="#B4C0CB" stroke-width="1.5"/>
+    <circle cx="582" cy="592" r="9" fill="#367F5D" stroke="#6ED39C" stroke-width="2"/>
+    <path d="M578 592h8M582 588v8" stroke="#D9FFE9" stroke-width="1.5"/>
+    <path d="M1142 390l10 10-10 10-10-10z" fill="#D8A94D" stroke="#FFE1A0"/>
+    <rect x="1127" y="420" width="30" height="4" rx="2" fill="#35414E"/><rect x="1127" y="420" width="20" height="4" rx="2" fill="#6FCE94"/>
+    <circle cx="710" cy="286" r="3" fill="#D4DCE4"/><circle cx="720" cy="292" r="3" fill="#D4DCE4"/><circle cx="728" cy="281" r="3" fill="#D4DCE4"/>
+    <path d="M930 610l7 13h-14z" fill="#8E7AD3" stroke="#C5B8FF"/>
+  </g>
+
+  <!-- Twelve hero markers: circle allies, diamond enemies, each labelled -->
+  <g font-family="Inter,Arial,sans-serif" font-size="9" font-weight="700" text-anchor="middle">
+    <g fill="#123E4C" stroke="#63C5D9" stroke-width="2">
+      <circle cx="617" cy="369" r="15"/><circle cx="692" cy="507" r="15"/><circle cx="742" cy="337" r="15"/>
+      <circle cx="866" cy="550" r="15"/><circle cx="972" cy="461" r="15"/><circle cx="1035" cy="366" r="15"/>
+    </g>
+    <g fill="#E2F8FC"><text x="617" y="372">01</text><text x="692" y="510">02</text><text x="742" y="340">03</text><text x="866" y="553">04</text><text x="972" y="464">05</text><text x="1035" y="369">06</text></g>
+    <g fill="#4A2528" stroke="#E47C72" stroke-width="2">
+      <path d="M521 416l15-15 15 15-15 15z"/><path d="M623 581l15-15 15 15-15 15z"/><path d="M757 253l15-15 15 15-15 15z"/>
+      <path d="M909 326l15-15 15 15-15 15z"/><path d="M1080 483l15-15 15 15-15 15z"/><path d="M1172 286l15-15 15 15-15 15z"/>
+    </g>
+    <g fill="#FFF0EE"><text x="536" y="419">07</text><text x="638" y="584">08</text><text x="772" y="256">09</text><text x="924" y="329">10</text><text x="1095" y="486">11</text><text x="1187" y="289">12</text></g>
+  </g>
+
+  <!-- Mistake highlight and evidence marker -->
+  <rect x="846" y="345" width="240" height="154" rx="5" fill="#E05252" fill-opacity=".08" stroke="#F06464" stroke-width="2.5" stroke-dasharray="8 5"/>
+  <rect x="846" y="319" width="141" height="23" rx="5" fill="#C94545"/>
+  <text x="858" y="334" fill="#FFFFFF" font-family="Inter,Arial,sans-serif" font-size="9" font-weight="700" letter-spacing=".7">MISTAKE · HIGH</text>
+  <circle cx="972" cy="461" r="25" fill="none" stroke="#F06464" stroke-width="1.5" opacity=".8"/>
+  <path d="M972 429v-9M972 502v-9M940 461h-9M1013 461h-9" stroke="#F06464" stroke-width="1.5"/>
+
+  <!-- Map zoom / fit controls -->
+  <g>
+    <rect x="1196" y="697" width="42" height="72" rx="9" fill="#171C24" stroke="#34404D"/>
+    <path d="M1208 719h18M1217 710v18M1208 748h18" stroke="#CFD8E1" stroke-width="1.6" stroke-linecap="round"/>
+  </g>
+
+  <!-- Right floating detail panel -->
+  <rect x="1256" y="105" width="306" height="665" rx="12" fill="#171C24" fill-opacity=".98" stroke="#34404D"/>
+  <text x="1278" y="136" fill="#8C9AA8" font-family="Inter,Arial,sans-serif" font-size="9" letter-spacing="1.5">SELECTED MOMENT</text>
+  <circle cx="1524" cy="130" r="13" fill="#202A35" stroke="#3B4654"/>
+  <path d="M1519 125l10 10M1529 125l-10 10" stroke="#BBC7D2" stroke-width="1.4"/>
+  <text x="1278" y="170" fill="#F07870" font-family="Inter,Arial,sans-serif" font-size="19" font-weight="750">Caught alone</text>
+  <text x="1278" y="192" fill="#A7B4C1" font-family="Inter,Arial,sans-serif" font-size="11">Player 04 · 13:42 · teammate</text>
+  <rect x="1278" y="211" width="64" height="22" rx="11" fill="#46262A" stroke="#8A4547"/>
+  <text x="1310" y="226" fill="#FFB0A8" font-family="Inter,Arial,sans-serif" font-size="9" font-weight="700" text-anchor="middle">HIGH</text>
+  <rect x="1349" y="211" width="87" height="22" rx="11" fill="#202A35" stroke="#465361"/>
+  <text x="1393" y="226" fill="#BCC8D3" font-family="Inter,Arial,sans-serif" font-size="9" text-anchor="middle">BUILT-IN RULE</text>
+  <path d="M1278 248h262" stroke="#303B48"/>
+  <text x="1278" y="274" fill="#E8EDF2" font-family="Inter,Arial,sans-serif" font-size="11" font-weight="700">What happened</text>
+  <text x="1278" y="297" fill="#AAB6C2" font-family="Inter,Arial,sans-serif" font-size="10.5">Player entered a fight with two</text>
+  <text x="1278" y="314" fill="#AAB6C2" font-family="Inter,Arial,sans-serif" font-size="10.5">enemies nearby and no ally close.</text>
+  <rect x="1278" y="333" width="262" height="52" rx="7" fill="#202A35"/>
+  <text x="1292" y="353" fill="#8C9AA8" font-family="Inter,Arial,sans-serif" font-size="9">EVIDENCE</text>
+  <text x="1292" y="371" fill="#D3DCE4" font-family="Inter,Arial,sans-serif" font-size="10">2 enemies nearby · nearest ally far</text>
+  <path d="M1278 404h262" stroke="#303B48"/>
+  <text x="1278" y="431" fill="#8BE0B0" font-family="Inter,Arial,sans-serif" font-size="11" font-weight="700">How to prevent it</text>
+  <text x="1278" y="453" fill="#AAB6C2" font-family="Inter,Arial,sans-serif" font-size="10.5">Stay near allies or retreat before</text>
+  <text x="1278" y="470" fill="#AAB6C2" font-family="Inter,Arial,sans-serif" font-size="10.5">the enemy team can collapse.</text>
+  <text x="1278" y="511" fill="#E6B86A" font-family="Inter,Arial,sans-serif" font-size="11" font-weight="700">How to punish it</text>
+  <text x="1278" y="533" fill="#AAB6C2" font-family="Inter,Arial,sans-serif" font-size="10.5">Collapse on isolated targets before</text>
+  <text x="1278" y="550" fill="#AAB6C2" font-family="Inter,Arial,sans-serif" font-size="10.5">they can regroup.</text>
+  <path d="M1278 575h262" stroke="#303B48"/>
+  <text x="1278" y="602" fill="#E8EDF2" font-family="Inter,Arial,sans-serif" font-size="11" font-weight="700">Reviewer advice</text>
+  <text x="1278" y="626" fill="#7F8D9B" font-family="Inter,Arial,sans-serif" font-size="10">Available after community reviews launch.</text>
+  <rect x="1278" y="654" width="262" height="42" rx="8" fill="#202A35" stroke="#3A4654"/>
+  <text x="1409" y="680" fill="#C7D3DD" font-family="Inter,Arial,sans-serif" font-size="10" text-anchor="middle">Jump to previous / next flag</text>
+  <text x="1278" y="735" fill="#71808F" font-family="Inter,Arial,sans-serif" font-size="9">DEMO ONLY · EXAMPLE CONTENT</text>
+
+  <!-- Bottom replay timeline -->
+  <rect x="22" y="802" width="1556" height="76" rx="12" fill="#171C24" stroke="#34404D"/>
+  <circle cx="62" cy="840" r="19" fill="#0F73BF"/>
+  <path d="M57 830v20l15-10z" fill="#FFFFFF"/>
+  <text x="94" y="835" fill="#E8EDF2" font-family="Inter,Arial,sans-serif" font-size="11" font-weight="700">13:42</text>
+  <text x="94" y="853" fill="#7F8D9B" font-family="Inter,Arial,sans-serif" font-size="9">/ 42:18</text>
+  <rect x="170" y="829" width="52" height="24" rx="6" fill="#202A35" stroke="#3A4654"/>
+  <text x="196" y="845" fill="#CED8E1" font-family="Inter,Arial,sans-serif" font-size="10" text-anchor="middle">1×</text>
+  <path d="M252 841h1245" stroke="#394653" stroke-width="4" stroke-linecap="round"/>
+  <path d="M252 841h402" stroke="#0F73BF" stroke-width="4" stroke-linecap="round"/>
+  <g fill="#E86565" stroke="#FFD2D2" stroke-width="1">
+    <path d="M390 829l7 12-7 12-7-12z"/><path d="M563 829l7 12-7 12-7-12z"/><path d="M654 827l8 14-8 14-8-14z"/><path d="M918 829l7 12-7 12-7-12z"/><path d="M1210 829l7 12-7 12-7-12z"/>
+  </g>
+  <g fill="#56BCD0" stroke="#D4F5FA" stroke-width="1">
+    <circle cx="475" cy="841" r="5"/><circle cx="812" cy="841" r="5"/><circle cx="1095" cy="841" r="5"/>
+  </g>
+  <circle cx="654" cy="841" r="9" fill="#E8EDF2" stroke="#0F73BF" stroke-width="4"/>
+  <text x="252" y="865" fill="#7D8B99" font-family="Inter,Arial,sans-serif" font-size="9">00:00</text>
+  <text x="1497" y="865" text-anchor="end" fill="#7D8B99" font-family="Inter,Arial,sans-serif" font-size="9">42:18</text>
+</svg>
