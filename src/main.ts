@@ -485,7 +485,8 @@ function renderPlayerMapLegend(): void {
     { symbol: "●", label: "Trooper", colour: "#55C0D5" },
     { symbol: "G", label: "Guardian", colour: "#55C0D5" },
     { symbol: "W", label: "Walker", colour: "#E87569" },
-    { symbol: "S", label: "Shrine", colour: "#55C0D5" },
+    { symbol: "S", label: "Shrine · Team A", colour: "#55C0D5" },
+    { symbol: "S", label: "Shrine · Team B", colour: "#E87569" },
     { symbol: "U", label: "Urn / carrier", colour: "#ffda65" },
     { symbol: "SS", label: "Sinner's Sacrifice", colour: "#b28be8" },
   ];
