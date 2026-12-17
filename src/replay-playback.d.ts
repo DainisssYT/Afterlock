@@ -6,3 +6,22 @@ export function interpolatePlayerPositions<T extends ReplayPlayerPosition>(
   timeSeconds: number,
 ): T[];
 export function advanceReplayTime(currentTime: number, elapsedWallSeconds: number, speed: number, endTime: number): number;
+
+export interface ReplayMapObject {
+  entity_index: number;
+  entity_serial: number;
+  kind: string;
+  x: number;
+  y: number;
+  z: number;
+  team_num?: number | null;
+  health?: number | null;
+  max_health?: number | null;
+}
+export interface TimedMapObjectSnapshot extends TimedReplaySnapshot {
+  objects: readonly ReplayMapObject[];
+}
+export function interpolateMapObjects(
+  snapshots: readonly TimedMapObjectSnapshot[],
+  timeSeconds: number,
+): ReplayMapObject[];
