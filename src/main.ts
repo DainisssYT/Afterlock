@@ -115,6 +115,11 @@ interface StaticNeutralCamp {
   icon: string;
 }
 
+interface StaticObjectivePosition {
+  left_relative: number;
+  top_relative: number;
+}
+
 interface ReplayPreflightReport {
   file_name: string;
   map_name: string;
@@ -147,6 +152,7 @@ interface DeadlockMapResponse {
   radius: number;
   entities?: DeadlockMapEntities | null;
   neutral_camps?: StaticNeutralCamp[] | null;
+  objective_positions?: Record<string, StaticObjectivePosition> | null;
   images: {
     minimap?: string;
     mid?: string;
@@ -228,6 +234,7 @@ let isBusy = false;
 let currentPlayerSnapshots: PlayerSnapshot[] = [];
 let currentMapObjectSnapshots: MapObjectSnapshot[] = [];
 let currentStaticMapMarkers: StaticMapMarker[] = [];
+let currentStaticObjectiveMarkers: Array<{ kind: string; x: number; y: number }> = [];
 let staticMapEntityDataAvailable = false;
 let urnTrackingAvailable = false;
 let mapLayerVisibility = {
@@ -473,6 +480,30 @@ function renderPlayerMapLegend(): void {
 }
 
 
+function collectStaticObjectiveMarkers(
+  positions: Record<string, StaticObjectivePosition> | null | undefined,
+): Array<{ kind: string; x: number; y: number }> {
+  if (!positions) return [];
+  const markers: Array<{ kind: string; x: number; y: number }> = [];
+  for (const [key, position] of Object.entries(positions)) {
+    if (!Number.isFinite(position?.left_relative) || !Number.isFinite(position?.top_relative)) continue;
+    const name = key.toLowerCase();
+    const kind = name.includes("shrine") ? "shrine"
+      : name.includes("walker") ? "walker"
+      : name.includes("guardian") ? "guardian"
+      : name.includes("patron") || name.includes("core") ? "patron"
+      : name.includes("mid_boss") || name.includes("midboss") ? "mid_boss"
+      : "objective";
+    const core = name.includes("core");
+    markers.push({
+      kind,
+      x: position.left_relative + (core ? 0.15 : 0.05),
+      y: position.top_relative + (core ? 0.04 : 0.05),
+    });
+  }
+  return markers;
+}
+
 function collectStaticMapMarkers(
   entities: DeadlockMapEntities | null | undefined,
   neutralCamps: StaticNeutralCamp[] | null | undefined,
@@ -618,7 +649,7 @@ function drawMapSymbol(
   } else {
     const labels: Record<string, string> = {
       guardian: "G", walker: "W", base_guardian: "BG", shrine: "S",
-      patron: "P", mid_boss: "MB", urn: "U", sinners_sacrifice: "SS",
+      patron: "P", mid_boss: "MB", objective: "O", urn: "U", sinners_sacrifice: "SS",
       neutral_camp: "C",
       urn_pad: "UP", urn_spawn: "U", rejuvenator: "R", healing_snack: "+",
       soul_bag: "$", shop: "SH", base_sentry: "BS", bell: "B",
@@ -644,6 +675,7 @@ function drawMapObjects(
   context: CanvasRenderingContext2D,
   project: (x: number, y: number) => { x: number; y: number } | null,
   timeSeconds: number,
+  viewport: { x: number; y: number; width: number; height: number },
 ): number {
   let drawn = 0;
   for (const marker of currentStaticMapMarkers) {
@@ -656,6 +688,19 @@ function drawMapObjects(
       : marker.kind.startsWith("urn_") ? "#f3c65a"
       : getMapTeamColour(marker.team);
     drawMapSymbol(context, point.x, point.y, marker.kind, colour);
+    drawn += 1;
+  }
+
+  for (const marker of currentStaticObjectiveMarkers) {
+    if (!mapLayerVisibility.objectives) continue;
+    const point = {
+      x: viewport.x + marker.x * viewport.width,
+      y: viewport.y + marker.y * viewport.height,
+    };
+    context.save();
+    context.globalAlpha = 0.52;
+    drawMapSymbol(context, point.x, point.y, marker.kind, "#e5c46e");
+    context.restore();
     drawn += 1;
   }
 
@@ -790,6 +835,7 @@ async function loadDeadlockMapAssets(): Promise<void> {
     const images = data.images;
     staticMapEntityDataAvailable = data.entities !== null && data.entities !== undefined;
     currentStaticMapMarkers = collectStaticMapMarkers(data.entities, data.neutral_camps);
+    currentStaticObjectiveMarkers = collectStaticObjectiveMarkers(data.objective_positions);
     const baseUrl = getTrustedMapImageUrl(images?.mid) ?? getTrustedMapImageUrl(images?.minimap);
     if (!baseUrl) throw new Error("The map service did not provide a trusted top-down map layer.");
 
@@ -983,7 +1029,7 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
   );
   if (trailCanvas) context.drawImage(trailCanvas, 0, 0, rect.width, rect.height);
 
-  const visibleMapObjectCount = drawMapObjects(context, project, timeSeconds);
+  const visibleMapObjectCount = drawMapObjects(context, project, timeSeconds, viewport);
   mapPositionCount.textContent = visiblePlayers.length + " / 12 players · " +
     visibleMapObjectCount.toLocaleString() + " objects";
 
