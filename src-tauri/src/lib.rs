@@ -440,6 +440,29 @@ fn inspect_replay_file(
     let mut field_sample_count = 0_u64;
     let mut next_player_sample_tick = 0_i32;
     let mut player_snapshots = Vec::<PlayerSnapshot>::new();
+    let map_object_sample_interval = map_object_sample_interval_ticks(tick_interval_seconds);
+    let mut next_map_object_sample_tick = 0_i32;
+    let mut map_object_keys = BTreeMap::<String, MapObjectKeys>::new();
+    let mut map_object_snapshots = Vec::<MapObjectSnapshot>::new();
+
+    // Identify Urn carriers from the golden-idol modifier, not by guessing from
+    // pickup proximity or disappearance. Boon caches and verifies its current
+    // data catalog. If it is unavailable, normal replay parsing still proceeds.
+    let initial_context = parser.parse_init()
+        .map_err(|error| format!("Could not initialise replay state: {error}"))?;
+    let stat_catalog_dir = boon::data::catalog_dir(None).ok();
+    let stat_catalog = stat_catalog_dir.as_deref()
+        .and_then(|directory| boon::hero_stats::StatCatalog::from_directory(directory).ok());
+    let mut modifier_state = stat_catalog.as_ref()
+        .map(|catalog| boon::EffectiveModifierState::with_catalog(catalog));
+    let mut urn_state = stat_catalog.as_ref()
+        .and_then(|catalog| boon::urn::UrnState::with_catalog(catalog).ok());
+    let urn_tracking_available = urn_state.is_some();
+    let modifier_clock = boon::ModifierClock::resolve(&initial_context);
+    if let Some(state) = modifier_state.as_mut() {
+        state.rebuild(&initial_context, modifier_clock.game_time(&initial_context));
+    }
+    let mut carrier_pawns = HashSet::<u32>::new();
 
     parser.run_to_end(|context| {
         snapshots_scanned += 1;
