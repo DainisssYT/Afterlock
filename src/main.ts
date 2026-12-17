@@ -29,6 +29,25 @@ interface EventFieldRow {
   field_names: string[];
 }
 
+interface PlayerSample {
+  slot: number;
+  team_num: number | null;
+  hero_id: number | null;
+  x: number | null;
+  y: number | null;
+  health: number | null;
+  max_health: number | null;
+  life_state: number | null;
+  current_souls: number | null;
+  spent_souls: number | null;
+}
+
+interface PlayerSnapshot {
+  tick: number;
+  time_seconds: number;
+  players: PlayerSample[];
+}
+
 interface ReplayPreflightReport {
   file_name: string;
   map_name: string;
@@ -40,6 +59,8 @@ interface ReplayPreflightReport {
   event_kinds: CountRow[];
   entity_fields: EntityFieldRow[];
   event_fields: EventFieldRow[];
+  player_snapshots: PlayerSnapshot[];
+  tick_interval_seconds: number;
   field_sample_interval: number;
   field_sample_count: number;
   parse_duration_ms: number;
@@ -49,6 +70,7 @@ interface ReplayPreflightReport {
 interface ReplayProgress {
   snapshots_scanned: number;
   field_sample_count: number;
+  player_snapshot_count: number;
 }
 
 const byId = <T extends HTMLElement>(id: string): T => {
@@ -69,11 +91,14 @@ const results = byId<HTMLElement>("results");
 const clearButton = byId<HTMLButtonElement>("clear-replay");
 const toast = byId<HTMLDivElement>("toast");
 const helpDialog = byId<HTMLDialogElement>("help-dialog");
+const playerSnapshotRows = byId<HTMLTableSectionElement>("player-snapshot-rows");
+const playerSnapshotSlider = byId<HTMLInputElement>("player-snapshot-slider");
 
 byId<HTMLImageElement>("info-icon").src = infoIcon;
 byId<HTMLImageElement>("route-icon").src = routeIcon;
 
 let isBusy = false;
+let currentPlayerSnapshots: PlayerSnapshot[] = [];
 let toastTimeout: number | undefined;
 
 function setStatus(message: string): void {
@@ -97,10 +122,10 @@ function showBusy(fileName: string): void {
   results.hidden = true;
   analysisState.hidden = false;
   byId<HTMLHeadingElement>("analysis-title").textContent = `Inspecting ${fileName}`;
-  analysisProgress.textContent = "Reading replay metadata, events, and sampled entity fields…";
+  analysisProgress.textContent = "Reading replay metadata, events and one-second player snapshots…";
   matchContext.textContent = "ANALYSING REPLAY";
   clearButton.disabled = true;
-  setStatus("The replay is being inspected locally. Field values are not exported.");
+  setStatus("The replay is being inspected locally. Anonymous player samples stay on this computer.");
 }
 
 function showError(message: string): void {
@@ -210,6 +235,57 @@ function addEventFieldRows(
   }
 }
 
+function formatSampleValue(value: number | null, digits = 0): string {
+  if (value === null || !Number.isFinite(value)) return "—";
+  return value.toLocaleString(undefined, { maximumFractionDigits: digits });
+}
+
+function renderPlayerSnapshot(index: number): void {
+  const snapshot = currentPlayerSnapshots[index];
+  playerSnapshotRows.replaceChildren();
+
+  if (!snapshot) {
+    byId<HTMLSpanElement>("player-snapshot-time").textContent = "No player samples";
+    byId<HTMLSpanElement>("player-snapshot-tick").textContent = "—";
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = 10;
+    cell.className = "empty-cell";
+    cell.textContent = "No player controller / pawn samples were found in this replay.";
+    row.append(cell);
+    playerSnapshotRows.append(row);
+    return;
+  }
+
+  byId<HTMLSpanElement>("player-snapshot-time").textContent =
+    "Match time " + formatSampleValue(snapshot.time_seconds, 1) + "s";
+  byId<HTMLSpanElement>("player-snapshot-tick").textContent =
+    "Tick " + snapshot.tick.toLocaleString();
+
+  for (const player of snapshot.players) {
+    const row = document.createElement("tr");
+    const values = [
+      "Player " + (player.slot + 1),
+      formatSampleValue(player.team_num),
+      formatSampleValue(player.hero_id),
+      formatSampleValue(player.x, 1),
+      formatSampleValue(player.y, 1),
+      formatSampleValue(player.health),
+      formatSampleValue(player.max_health),
+      formatSampleValue(player.life_state),
+      formatSampleValue(player.current_souls),
+      formatSampleValue(player.spent_souls),
+    ];
+
+    for (const value of values) {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      row.append(cell);
+    }
+    playerSnapshotRows.append(row);
+  }
+}
+
 function renderReport(report: ReplayPreflightReport): void {
   isBusy = false;
   analysisState.hidden = true;
@@ -218,7 +294,9 @@ function renderReport(report: ReplayPreflightReport): void {
   clearButton.disabled = false;
   matchContext.textContent = "REPLAY SCAN COMPLETE";
   setStatus(
-    `Scanned in ${(report.parse_duration_ms / 1000).toFixed(1)}s. ${report.field_sample_count.toLocaleString()} field samples collected.`,
+    "Scanned in " + (report.parse_duration_ms / 1000).toFixed(1) + "s. " +
+      report.player_snapshots.length.toLocaleString() + " player snapshots and " +
+      report.field_sample_count.toLocaleString() + " field samples collected.",
   );
 
   byId<HTMLHeadingElement>("result-file").textContent = report.file_name;
@@ -265,6 +343,15 @@ function renderReport(report: ReplayPreflightReport): void {
     report.event_fields,
   );
 
+  currentPlayerSnapshots = report.player_snapshots;
+  playerSnapshotSlider.min = "0";
+  playerSnapshotSlider.max = String(Math.max(0, currentPlayerSnapshots.length - 1));
+  playerSnapshotSlider.value = "0";
+  playerSnapshotSlider.disabled = currentPlayerSnapshots.length === 0;
+  byId<HTMLSpanElement>("player-snapshot-count").textContent =
+    currentPlayerSnapshots.length.toLocaleString();
+  renderPlayerSnapshot(0);
+
   const metadataState = document.querySelector<HTMLElement>("#check-metadata .state");
   if (metadataState) {
     metadataState.textContent = "PARSED";
@@ -272,7 +359,9 @@ function renderReport(report: ReplayPreflightReport): void {
   }
 
   byId<HTMLParagraphElement>("report-note").textContent =
-    `${report.notes} Entity fields are sampled every ${report.field_sample_interval} parser ticks; field presence is evidence of decoding, not semantic validation.`;
+    report.notes + " Entity fields are sampled every " + report.field_sample_interval +
+      " parser ticks. Player samples are approximately once per second using the demo tick interval. " +
+      "This is a diagnostic inspector, not the final Stage 1 data record.";
   byId<HTMLSpanElement>("result-status").textContent = "SCAN COMPLETE";
 }
 
@@ -303,6 +392,12 @@ async function inspectReplay(path: string): Promise<void> {
 function clearReplay(): void {
   if (isBusy) return;
 
+  currentPlayerSnapshots = [];
+  playerSnapshotSlider.value = "0";
+  playerSnapshotSlider.min = "0";
+  playerSnapshotSlider.max = "0";
+  playerSnapshotSlider.disabled = true;
+  renderPlayerSnapshot(0);
   results.hidden = true;
   analysisState.hidden = true;
   dropState.hidden = false;
@@ -320,6 +415,10 @@ function clearReplay(): void {
     metadataState.className = "state state-waiting";
   }
 }
+
+playerSnapshotSlider.addEventListener("input", () => {
+  renderPlayerSnapshot(Number(playerSnapshotSlider.value));
+});
 
 byId<HTMLButtonElement>("how-to-load").addEventListener("click", () => {
   helpDialog.showModal();
@@ -361,7 +460,10 @@ if ("__TAURI_INTERNALS__" in window) {
   void listen<ReplayProgress>("replay-progress", (event) => {
     if (isBusy) {
       analysisProgress.textContent =
-        `Scanned ${event.payload.snapshots_scanned.toLocaleString()} snapshots; sampled ${event.payload.field_sample_count.toLocaleString()} times…`;
+        "Scanned " + event.payload.snapshots_scanned.toLocaleString() +
+          " snapshots; collected " + event.payload.field_sample_count.toLocaleString() +
+          " field samples and " + event.payload.player_snapshot_count.toLocaleString() +
+          " player moments…";
     }
   });
 } else {

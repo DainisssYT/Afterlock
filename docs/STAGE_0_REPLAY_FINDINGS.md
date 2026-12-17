@@ -142,3 +142,32 @@ These are cell + in-cell offset pieces, not three standalone world-position floa
 ### Still required
 
 The app's sampled field report must confirm which of these schema candidates actually occur on active entity instances during the supplied replay. Then choose ten timestamps/values and compare parser output with the in-game replay. Only after that should the first permanent replay snapshot data model and the Stage 1 map coordinate transform be approved.
+
+
+## Player snapshot inspector added to the Stage 0 app
+
+The app now extracts a lightweight anonymous player sample about once per second from the replay. The sampling interval is calculated from the file's playback time and playback tick count rather than hard-coding 64 ticks/second.
+
+For each controller index mapped to a 0-based slot, the inspector tries the recorded hero-pawn handle first and then the pawn handle. It displays:
+
+- slot, team number and numeric hero ID;
+- world X/Y in Source 2 Hammer coordinates;
+- current and maximum health;
+- raw life-state;
+- current currency and spent currency, kept separate.
+
+The position calculation uses the serializer paths:
+
+- `CBodyComponent.m_skeletonInstance.m_vecOrigin.m_cellX/Y/Z`
+- `CBodyComponent.m_skeletonInstance.m_vecOrigin.m_vecX/Y/Z`
+
+The currency fields are sampled as separate values:
+
+- `m_nCurrencies.m_nCurrencies`
+- `m_nSpentCurrencies.m_nSpentCurrencies`
+
+Player hero ID is read from `m_PlayerDataGlobal.m_nHeroID` on the controller. Player pawn/team/health/life-state fields are read from the resolved pawn entity. No player name or Steam ID property is requested.
+
+These paths follow the Boon 0.20.0 player-tick and entity inspection examples. They are present in the replay schema, and the app now has extraction code, but **Stage 0 still requires the app to run on the replay and ten values to be compared with the in-game replay**. Controller slot identity, each handle link and every field's meaning must be verified before the Stage 1 map uses them as trusted data.
+
+The inspector is diagnostic only. It is not the final permanent Match/Snapshot data record, which the plan says must be proposed for approval only after Stage 0.

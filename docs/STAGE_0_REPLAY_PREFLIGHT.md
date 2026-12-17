@@ -13,10 +13,12 @@
   - Counts raw event names and reports event counts.
   - Streams entity snapshots and reports peak **active** entity counts by class.
   - Every 256 parser snapshots, samples currently active entities of relevant classes and resolves their decoded field paths and primitive value types using the class serializer.
+- Samples anonymous player controller slots about once per second, following hero-pawn/pawn handles and exposing candidate team, hero ID, position, health, life-state, current-currency and spent-currency values in a local scrubber.
+- Computes player sample times from the replay playback duration/tick count; positions combine Source 2 cell coordinates with in-cell offsets using Boon's world-position helper.
   - Unions legacy game-event key names without returning event values.
   - Emits progress updates.
 - Zstandard signature detection independent of extension. Decompression is not wired in yet.
-- Privacy-safe output: no Steam IDs, player names, entity values, or raw event values are shown or returned to the frontend.
+- Privacy-aware output: no Steam IDs, player names or raw event values are read or returned. The local player inspector does show numeric match-state values (positions, health, hero/team IDs and currencies) so the user can compare them with the game. These diagnostic samples are never uploaded.
 - Windows .ico and Linux/other .png Tauri app icons.
 - Frontend typecheck/build plus Windows/Linux Rust compile checks in GitHub Actions.
 
@@ -38,7 +40,7 @@ Confirmed from the uploaded file:
 
 ## What the app's field inventory means
 
-The report samples field paths and primitive types. It intentionally does not output the field values, because these can contain player names, Steam IDs, positions, account identifiers, or other match data.
+The schema inventory samples field paths and primitive types. The separate player inspector outputs only numeric match-state values for anonymous slots so positions, health and currencies can be checked against the game. It never outputs player names, Steam IDs or raw event values, and nothing is sent off the PC.
 
 The distinct-entity count means: unique entity slot + serial pairs where that field was seen at least once in the sampled, active snapshots. It is not a count of the full world population.
 
@@ -50,11 +52,11 @@ The distinct-entity count means: unique entity slot + serial pairs where that fi
 |---|---|---|
 | Map/build/duration | Header and file-info metadata manually decoded; app reads the same Boon metadata | Metadata confirmed for this replay; re-run app for its report |
 | Game mode | Raw server configuration says deathmatch | Internal label confirmed; mapping to user-facing Standard requires in-game confirmation |
-| 12 player identities / hero selection | Class catalogue contains player pawn/controller definitions; no safe, verified hero-to-slot mapping yet | Not validated |
-| Team | Not confirmed against actual player entities and in-game view | Not validated |
-| Position (x/y) | Source 2 coordinate fields are split across cell + offset; actual player fields still need to be identified and cross-checked | Not validated |
-| Health / max health / alive | Damage events include health-related message types; actual pawn property paths and semantics need validation | Not validated |
-| Souls / unspent souls | Currency-change messages are present; exact entity/player field mapping still needs validation | Not validated |
+| 12 player identities / hero selection | Player controller index → anonymous slot mapping and hero-pawn handles are used by the inspector; hero ID is sampled from PlayerDataGlobal | Extraction implemented; compare slots/heroes with the game |
+| Team | Pawn/controller team field paths are sampled | Extraction implemented; team mapping still needs in-game confirmation |
+| Position (x/y) | Split cell + in-cell offsets are combined by Boon's world_position helper | Extraction implemented; coordinate-to-map transform and 5 moments still need validation |
+| Health / max health / alive | Pawn health, max-health and life-state fields are sampled | Extraction implemented; compare at 10 known moments |
+| Souls / unspent souls | Current and spent currency fields are sampled separately | Extraction implemented; confirm what the HUD exposes before deriving unspent souls |
 | Neutral camps / Haunts | Candidate neutral class definitions exist in the class catalogue | Not validated |
 | Wooden / Tough crates | Crate and breakable class definitions exist | Not validated |
 | Healing Snacks | Health-pickup class definition exists | Not validated |
@@ -87,7 +89,7 @@ npm install
 npm run tauri dev
 ~~~
 
-Drag the uncompressed .dem replay into the desktop window. The report lists active classes, sampled entity field paths/types, event counts and legacy event key names. It is not yet a playable map or a claim that every planned data layer is supported.
+Drag the uncompressed .dem replay into the desktop window. The report lists active classes, sampled entity field paths/types, event counts, event key names and a one-second anonymous player snapshot scrubber. Use the scrubber to compare the values with the in-game replay. It is not yet a playable map or a claim that every planned data layer is supported.
 
 ## Dependencies and compatibility
 

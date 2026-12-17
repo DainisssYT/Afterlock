@@ -50,9 +50,9 @@
               <div class="drop-icon-wrap"><img id="route-icon" alt="" /></div>
               <p class="eyebrow">LOCAL REPLAY ANALYSIS</p>
               <h2>Drop a Deadlock replay here</h2>
-              <p class="drop-copy">Start with an uncompressed <code>.dem</code> file. Afterlock reads metadata, events, entity classes and sampled field names/types.</p>
+              <p class="drop-copy">Start with an uncompressed <code>.dem</code> file. Afterlock reads metadata, events, entity classes, field names/types and one-second player samples.</p>
               <div class="drop-formats"><span>.dem</span><span>Drag &amp; drop</span><span>No upload</span></div>
-              <p class="drop-footnote">The replay stays on this computer. The report never exports field values, player names or account IDs.</p>
+              <p class="drop-footnote">The replay stays on this computer. The inspector displays anonymous slots and numeric samples only; it does not read player names or Steam IDs.</p>
             </div>
             <div class="analysis-state" id="analysis-state" hidden>
               <div class="spinner"></div>
@@ -133,6 +133,27 @@
                 </div>
               </article>
             </div>
+            <section class="snapshot-inspector" aria-label="Player snapshot inspector">
+              <div class="snapshot-heading">
+                <div>
+                  <p class="eyebrow">STAGE 0 · VALUE VALIDATION</p>
+                  <h3>Anonymous player snapshots</h3>
+                  <p>Scrub the replay and compare these parser values with the in-game HUD. Missing values are shown as dashes, not guessed.</p>
+                </div>
+                <span class="count-pill" id="player-snapshot-count">0</span>
+              </div>
+              <div class="snapshot-controls">
+                <span id="player-snapshot-time">No player samples</span>
+                <input id="player-snapshot-slider" type="range" min="0" max="0" value="0" disabled aria-label="Choose replay snapshot" />
+                <span id="player-snapshot-tick">—</span>
+              </div>
+              <div class="table-wrap snapshot-table-wrap">
+                <table>
+                  <thead><tr><th>Player</th><th>Team</th><th>Hero ID</th><th>World X</th><th>World Y</th><th>Health</th><th>Max HP</th><th>Life state</th><th>Souls</th><th>Spent</th></tr></thead>
+                  <tbody id="player-snapshot-rows"><tr><td colspan="10" class="empty-cell">Load a replay to inspect player snapshots.</td></tr></tbody>
+                </table>
+              </div>
+            </section>
             <p class="report-note" id="report-note"></p>
           </section>
         </section>
@@ -169,7 +190,7 @@
 
           <div class="panel-warning">
             <span class="warning-symbol">!</span>
-            <p>Field names and types prove that values were decoded, not that their meaning or patch stability is confirmed. No raw field values leave the parser.</p>
+            <p>Candidate values appear only in this local inspector. Check them against the game before relying on them; player names and Steam IDs are not read.</p>
           </div>
           <div class="panel-footer"><span class="footer-dot"></span><span id="status-line" aria-live="polite">Waiting for a replay file.</span></div>
         </aside>

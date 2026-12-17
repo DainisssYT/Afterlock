@@ -10,7 +10,7 @@ AI was used in the development of this app.
 
 The project follows Afterlock_Development_Plan.docx in order. The licensed UI asset pack is included in assets/; see the asset guide in docs/ASSET_AND_UI_GUIDE.md.
 
-**Current stage: Stage 0 — Proof of concept.** The desktop shell uses Tauri v2, TypeScript/Vite, and Boon Rust parser 0.20.0. It can inspect an uncompressed replay dropped into the desktop window and report metadata, raw event names, active entity classes, sampled entity field paths/types, and legacy event key names. The report never returns field values or player identifiers. This is still a preflight inventory, not a playable map or a claim that every planned map layer is supported.
+**Current stage: Stage 0 — Proof of concept.** The desktop shell uses Tauri v2, TypeScript/Vite, and Boon Rust parser 0.20.0. It can inspect an uncompressed replay dropped into the desktop window and report metadata, raw event names, active entity classes, sampled entity field paths/types, legacy event key names, and an anonymous one-second player snapshot scrubber. The local inspector shows anonymous numeric player-state samples for validation; it does not read player names or Steam IDs and does not upload the replay or samples. This is still a preflight inventory, not a playable map or a claim that every planned map layer is supported.
 
 - Stage 0 implementation and remaining validation: docs/STAGE_0_REPLAY_PREFLIGHT.md
 - Findings from the supplied test replay: docs/STAGE_0_REPLAY_FINDINGS.md
