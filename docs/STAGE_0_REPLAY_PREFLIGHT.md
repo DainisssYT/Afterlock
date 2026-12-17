@@ -1,0 +1,123 @@
+# Stage 0 — replay proof of concept
+
+**Status: in progress.** The supplied gameplay replay has been manually inspected at the PBDEMS2 container/protobuf level. The app now has a deeper Boon-based entity-field inventory, but Stage 0 is not complete until the native app runs the replay and ten values are checked against the in-game replay.
+
+## What is implemented
+
+- Tauri v2 desktop shell with a TypeScript/Vite frontend.
+- Native Tauri file-drop handling.
+- Boon Rust parser pinned to boon-deadlock 0.20.0.
+- Local parser preflight:
+  - Opens an uncompressed .dem file and verifies it.
+  - Reads map/build metadata and replay duration.
+  - Counts raw event names and reports event counts.
+  - Streams entity snapshots and reports peak **active** entity counts by class.
+  - Every 256 parser snapshots, samples currently active entities of relevant classes and resolves their decoded field paths and primitive value types using the class serializer.
+- Samples anonymous player controller slots about once per second, following hero-pawn/pawn handles and exposing candidate team, hero ID, position, health, life-state, current-currency and spent-currency values in a local scrubber.
+- Computes player sample times from the replay playback duration/tick count; positions combine Source 2 cell coordinates with in-cell offsets using Boon's world-position helper.
+  - Unions legacy game-event key names without returning event values.
+  - Emits progress updates.
+- Zstandard signature detection independent of extension. Decompression is not wired in yet.
+- Privacy-aware output: no Steam IDs, player names or raw event values are read or returned. The local player inspector does show numeric match-state values (positions, health, hero/team IDs and currencies) so the user can compare them with the game. These diagnostic samples are never uploaded.
+- Windows .ico and Linux/other .png Tauri app icons.
+- Frontend typecheck/build plus Windows/Linux Rust compile checks in GitHub Actions.
+
+## Supplied replay findings
+
+See STAGE_0_REPLAY_FINDINGS.md for the manual container and event inventory.
+
+Confirmed from the uploaded file:
+
+- PBDEMS2 Source 2 demo; uncompressed.
+- Header map name: **start**.
+- Build number: **10932**.
+- Playback duration: **1730.015625 seconds** (about 28m 50s).
+- Playback ticks: **110721**.
+- Server tick interval: **0.015625 seconds** (64 ticks/second).
+- The raw server session configuration reports gamemode = deathmatch. This is recorded as the internal value only; it has not been proven to map to the player-facing "Standard" mode label.
+- The class catalogue contains candidates for player pawns/controllers, troopers, crates/breakables, health pickups, Soul Bags, bosses, idols/Rejuvenator pickups and a predatory statue. A class catalogue entry does not prove that the class spawned in this match.
+- Legacy event keys include player_death and coordinate-named fields, but key names alone do not prove units, coordinate basis, or semantic reliability.
+
+## What the app's field inventory means
+
+The schema inventory samples field paths and primitive types. The separate player inspector outputs only numeric match-state values for anonymous slots so positions, health and currencies can be checked against the game. It never outputs player names, Steam IDs or raw event values, and nothing is sent off the PC.
+
+The distinct-entity count means: unique entity slot + serial pairs where that field was seen at least once in the sampled, active snapshots. It is not a count of the full world population.
+
+**Important PVS limitation:** Source 2 retains entities that leave the client's potentially visible set, marking them inactive. An inactive entity is not necessarily destroyed or absent from the world. The UI therefore counts only currently active entities, and lack of an active sample must not be interpreted as proof that an object does not exist. See the Boon/pbdems2 entity lifecycle guide.
+
+## Data availability matrix
+
+| Plan data | Evidence available now | Status |
+|---|---|---|
+| Map/build/duration | Header and file-info metadata manually decoded; app reads the same Boon metadata | Metadata confirmed for this replay; re-run app for its report |
+| Game mode | Raw server configuration says deathmatch | Internal label confirmed; mapping to user-facing Standard requires in-game confirmation |
+| 12 player identities / hero selection | Player controller index → anonymous slot mapping and hero-pawn handles are used by the inspector; hero ID is sampled from PlayerDataGlobal | Extraction implemented; compare slots/heroes with the game |
+| Team | Pawn/controller team field paths are sampled | Extraction implemented; team mapping still needs in-game confirmation |
+| Position (x/y) | Split cell + in-cell offsets are combined by Boon's world_position helper | Extraction implemented; coordinate-to-map transform and 5 moments still need validation |
+| Health / max health / alive | Pawn health, max-health and life-state fields are sampled | Extraction implemented; compare at 10 known moments |
+| Souls / unspent souls | Current and spent currency fields are sampled separately | Extraction implemented; confirm what the HUD exposes before deriving unspent souls |
+| Neutral camps / Haunts | Candidate neutral class definitions exist in the class catalogue | Not validated |
+| Wooden / Tough crates | Crate and breakable class definitions exist | Not validated |
+| Healing Snacks | Health-pickup class definition exists | Not validated |
+| Objectives / health | Boss/structure class definitions and boss damage/kill messages exist | Not validated |
+| Troopers | Trooper class definitions exist | Not validated |
+| Soul Urn / buff statues | Idol/Rejuvenator and statue-related class definitions exist | Not validated |
+| Death events | 76 legacy player_death events in this replay; includes key names that appear to describe victim/attacker and victim coordinates | Event presence confirmed; key semantics and coordinates not validated |
+| Damage / pickup / break events | Damage and Soul Bag pickup user-message types are present; breakable spawn/break behavior is not established | Partially observed; not validated |
+| Static positions for intact breakables | Not built; PVS and breakable events may not expose all intact-object positions | Not validated |
+| Map image / geometry rights | Not determined by replay parsing | Manual rights check required |
+
+## What is still required to complete Stage 0
+
+1. Run the new build on the supplied replay from the local desktop app.
+2. Review the entity field inventory for player pawns/controllers, troopers, crates, breakables, health snacks, camps and objectives. The report lists paths and types but no raw values.
+3. Identify the exact cell + offset fields for player world positions. Boon provides a helper that combines these coordinate components; do not use offset fields alone.
+4. Identify and validate team, hero, health, max health, alive state, souls and unspent souls.
+5. Confirm whether breakables are represented while intact, or whether the app needs a static position list per map version.
+6. Cross-check ten values at known moments against the in-game replay. Record timestamp, field, parser value, in-game value and pass/fail in a local test note. Keep the report private and do not commit player-identifying values.
+7. Confirm whether deathmatch is the internal label for the user's reported Standard mode.
+8. Verify rights for any Valve-derived map image or geometry. Do not copy game textures or extracted map art into the project without permission.
+9. Only after these checks, propose the permanent, versioned replay snapshot/object/event data records for approval.
+
+## Running locally
+
+Requirements: Node.js 22+, Rust 1.88+, and the platform prerequisites for Tauri v2.
+
+~~~sh
+npm install
+npm run tauri dev
+~~~
+
+Drag the uncompressed .dem replay into the desktop window. The report lists active classes, sampled entity field paths/types, event counts, event key names and a one-second anonymous player snapshot scrubber. Use the scrubber to compare the values with the in-game replay. It is not yet a playable map or a claim that every planned data layer is supported.
+
+## Dependencies and compatibility
+
+- Tauri v2 is the framework selected in the development plan.
+- Boon is pinned exactly to 0.20.0. That release depends on pbdems2 0.4.4, which provides entity state, serializer-backed field paths, and playback snapshots.
+- The parser version is deliberately pinned so parsing behavior does not silently change on an update.
+- The app currently accepts uncompressed .dem files. It detects Zstandard-compressed files and returns a clear message, but decompression is not yet included.
+- The app does not upload the replay or its parsed data.
+
+This is not a Stage 0 completion claim.
+
+
+## Additional schema evidence from the supplied replay
+
+Manual decoding of the replay's flattened serializer metadata found candidate fields for player health/max health/team/life state, controller-to-pawn and hero handles, hero ID, player gold/net worth, trooper/boss health, crate health/loot type, Soul Bag reward, and game-rules neutral-camp timer origins. The player pawn's body/skeleton serializer also defines cell coordinates and in-cell coordinate components. See [Stage 0 replay findings](STAGE_0_REPLAY_FINDINGS.md) for the complete class-by-class inventory.
+
+**These are schema definitions, not verified live field values.** The app's sampled report must show them on active entities, and ten timestamped values must be compared with the game before any of these fields are marked supported.
+
+
+## Map artwork rights — Valve content
+
+The Steam Subscriber Agreement currently contains two relevant provisions:
+
+- Section 2.D allows fan art that incorporates Valve game content to be used, reproduced, published, displayed and distributed, but **solely on a non-commercial basis**.
+- Sections 2.C and 2.G cover Valve Developer Tools and general restrictions on reproducing, distributing, modifying or creating derivative works from Content and Services, subject to the Agreement's exceptions or Valve's prior written consent.
+
+Official source: [Steam Subscriber Agreement](https://store.steampowered.com/subscriber_agreement/), especially sections 2.C, 2.D, 2.F and 2.G.
+
+**Asset decision for Afterlock:** do not bundle or redistribute raw extracted Deadlock textures, models, icons, VPK contents, or map files as though they were freely licensed assets. The safe first implementation is a project-authored vector map illustration, with original UI assets and independently authored labels/markers. If map artwork incorporates Valve-derived map geometry or other game content, treat it as Valve-related fan art, do not label it MIT or CC0, keep the project non-commercial under the current fan-art permission, and obtain written permission before any commercial/monetized use. The screenshot supplied by the user is a visual reference, not a transfer of copyright in the underlying game map.
+
+This policy summary is not legal advice. Before releasing an installer with Valve-derived map art, re-check the live agreement and any Deadlock-specific subscription terms.

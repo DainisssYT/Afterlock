@@ -1,0 +1,503 @@
+use boon::{FieldValue, Parser};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+use std::time::Instant;
+use tauri::Emitter;
+
+const FIELD_SAMPLE_INTERVAL: u64 = 256;
+const PLAYER_PAWN_CLASS: &str = "CCitadelPlayerPawn";
+const PLAYER_CONTROLLER_CLASS: &str = "CCitadelPlayerController";
+
+#[derive(Debug, Serialize)]
+struct CountRow { name: String, count: usize }
+
+#[derive(Debug, Serialize)]
+struct ClassCountRow { name: String, peak_instances: usize }
+
+#[derive(Debug, Serialize)]
+struct EntityFieldRow {
+    class_name: String,
+    field_path: String,
+    value_kind: String,
+    distinct_entities: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct EventFieldRow { event_name: String, field_names: Vec<String> }
+
+#[derive(Debug, Serialize)]
+struct PlayerSample {
+    // Anonymous 0-based controller slot. Names and Steam IDs are never read.
+    slot: u8,
+    team_num: Option<i64>,
+    hero_id: Option<i64>,
+    x: Option<f32>,
+    y: Option<f32>,
+    health: Option<i64>,
+    max_health: Option<i64>,
+    life_state: Option<i64>,
+    current_souls: Option<i64>,
+    spent_souls: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+struct PlayerSnapshot {
+    tick: i32,
+    time_seconds: f64,
+    players: Vec<PlayerSample>,
+}
+
+#[derive(Debug, Default)]
+struct FieldStats {
+    // Internal only; slot + serial prevents reuse from inflating distinct entity counts.
+    entity_ids: HashSet<(i32, u32)>,
+}
+
+#[derive(Debug, Serialize)]
+struct ReplayPreflightReport {
+    file_name: String,
+    map_name: String,
+    build_number: String,
+    duration_seconds: String,
+    tick_interval_seconds: f64,
+    snapshots_scanned: u64,
+    game_event_count: usize,
+    entity_classes: Vec<ClassCountRow>,
+    event_kinds: Vec<CountRow>,
+    entity_fields: Vec<EntityFieldRow>,
+    event_fields: Vec<EventFieldRow>,
+    field_sample_interval: u64,
+    field_sample_count: u64,
+    player_snapshots: Vec<PlayerSnapshot>,
+    parse_duration_ms: u64,
+    notes: String,
+}
+
+#[derive(Debug, Serialize, Clone, Copy)]
+struct ReplayProgress {
+    snapshots_scanned: u64,
+    field_sample_count: u64,
+    player_snapshot_count: u64,
+}
+
+fn sample_interval_ticks(tick_interval_seconds: f64) -> i32 {
+    if tick_interval_seconds.is_finite() && tick_interval_seconds > 0.0 {
+        (1.0 / tick_interval_seconds).round().max(1.0) as i32
+    } else {
+        64
+    }
+}
+
+fn optional_i64(entity: &boon::Entity, key: Option<u64>) -> Option<i64> {
+    key.filter(|resolved| entity.fields.contains_key(resolved))
+        .map(|resolved| entity.get_i64(Some(resolved)))
+}
+
+fn has_fields(entity: &boon::Entity, keys: &[Option<u64>; 3]) -> bool {
+    keys.iter().all(|key| {
+        key.is_some_and(|resolved| entity.fields.contains_key(&resolved))
+    })
+}
+
+#[tauri::command]
+async fn inspect_replay(
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<ReplayPreflightReport, String> {
+    tauri::async_runtime::spawn_blocking(move || inspect_replay_file(path, app))
+        .await
+        .map_err(|error| format!("Replay worker failed: {error}"))?
+}
+
+fn is_relevant_class(class_name: &str) -> bool {
+    let name = class_name.to_ascii_lowercase();
+    [
+        "player", "trooper", "npc", "neutral", "boss", "crate", "breakable",
+        "pickup", "item", "idol", "rejuv", "urn", "patron", "guardian",
+        "walker", "statue", "objective", "soul", "camp",
+    ]
+    .iter()
+    .any(|needle| name.contains(needle))
+}
+
+fn field_value_kind(value: &FieldValue) -> &'static str {
+    match value {
+        FieldValue::Bool(_) => "bool",
+        FieldValue::I32(_) => "i32",
+        FieldValue::I64(_) => "i64",
+        FieldValue::U32(_) => "u32",
+        FieldValue::U64(_) => "u64",
+        FieldValue::F32(_) => "f32",
+        FieldValue::String(_) => "string-bytes",
+        FieldValue::Vector2(_) => "vec2",
+        FieldValue::Vector3(_) => "vec3",
+        FieldValue::Vector4(_) => "vec4",
+        FieldValue::FloatVector(_) => "float-vector",
+        FieldValue::QAngle(_) => "qangle",
+        _ => "other",
+    }
+}
+
+fn inspect_replay_file(
+    path: String,
+    app: tauri::AppHandle,
+) -> Result<ReplayPreflightReport, String> {
+    let started = Instant::now();
+    let replay_path = Path::new(&path);
+    let file_name = replay_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("replay")
+        .to_string();
+
+    // Detect compression by signature rather than extension. Valve replays may use .bz2
+    // even when the bytes are Zstandard-compressed.
+    let mut file = File::open(replay_path)
+        .map_err(|error| format!("Could not open replay: {error}"))?;
+    let mut magic = [0_u8; 4];
+    let bytes_read = file
+        .read(&mut magic)
+        .map_err(|error| format!("Could not read replay header: {error}"))?;
+
+    if bytes_read == 4 && magic == [0x28, 0xB5, 0x2F, 0xFD] {
+        return Err(
+            "This replay is Zstandard-compressed. Its content signature was detected correctly,              but decompression is not wired into this proof of concept yet. Use an uncompressed              .dem file for this initial test.".to_string(),
+        );
+    }
+
+    if bytes_read >= 3 && &magic[..3] == b"BZh" {
+        return Err(
+            "This file has a BZip2 signature, not a raw .dem header or the expected Zstandard              signature. The replay's compression format needs to be checked before parsing."
+                .to_string(),
+        );
+    }
+
+    let parser = Parser::from_file(replay_path)
+        .map_err(|error| format!("Boon could not open this replay: {error}"))?;
+    parser
+        .verify()
+        .map_err(|error| format!("This does not look like a valid Deadlock demo: {error}"))?;
+
+    let map_name = {
+        let header = parser.file_header()
+            .map_err(|error| format!("Could not read replay metadata: {error}"))?;
+        format!("{:?}", header.map_name)
+    };
+    let build_number = {
+        let header = parser.file_header()
+            .map_err(|error| format!("Could not read replay metadata: {error}"))?;
+        format!("{:?}", header.build_num)
+    };
+    let info = parser.file_info()
+        .map_err(|error| format!("Could not read replay information: {error}"))?;
+    let duration_seconds = format!("{:?}", info.playback_time);
+    let playback_time = info.playback_time.unwrap_or_default() as f64;
+    let playback_ticks = info.playback_ticks.unwrap_or_default();
+    let tick_interval_seconds = if playback_ticks > 0 && playback_time.is_finite() {
+        playback_time / f64::from(playback_ticks)
+    } else {
+        1.0 / 64.0
+    };
+    let player_sample_interval = sample_interval_ticks(tick_interval_seconds);
+
+    // Event key names are schema metadata. Event values are discarded because they may
+    // contain player names, account identifiers, or other private match data.
+    let mut event_counts = BTreeMap::<String, usize>::new();
+    let mut event_field_names = BTreeMap::<String, BTreeSet<String>>::new();
+    let events = parser.events(None)
+        .map_err(|error| format!("Could not decode replay events: {error}"))?;
+    for event in &events {
+        *event_counts.entry(event.name.to_string()).or_default() += 1;
+        if !event.keys.is_empty() {
+            let names = event_field_names.entry(event.name.to_string()).or_default();
+            for (field_name, _value) in &event.keys {
+                names.insert(field_name.to_string());
+            }
+        }
+    }
+    let game_event_count = events.len();
+    drop(events);
+
+    let mut player_keys_resolved = false;
+    let mut controller_hero_id_key = None;
+    let mut controller_team_key = None;
+    let mut controller_hero_pawn_key = None;
+    let mut controller_pawn_key = None;
+    let mut pawn_health_key = None;
+    let mut pawn_max_health_key = None;
+    let mut pawn_team_key = None;
+    let mut pawn_life_state_key = None;
+    let mut pawn_current_souls_key = None;
+    let mut pawn_spent_souls_key = None;
+    let mut pawn_cell_keys = [None, None, None];
+    let mut pawn_offset_keys = [None, None, None];
+
+    let mut class_peaks = BTreeMap::<String, usize>::new();
+    let mut entity_field_stats = BTreeMap::<(String, String, String), FieldStats>::new();
+    let mut snapshots_scanned = 0_u64;
+    let mut field_sample_count = 0_u64;
+    let mut next_player_sample_tick = 0_i32;
+    let mut player_snapshots = Vec::<PlayerSnapshot>::new();
+
+    parser.run_to_end(|context| {
+        snapshots_scanned += 1;
+        let mut current_counts = BTreeMap::<String, usize>::new();
+
+        if !player_keys_resolved {
+            if let Some(serializer) = context.serializers().get(PLAYER_CONTROLLER_CLASS) {
+                controller_hero_id_key =
+                    serializer.resolve_field_key("m_PlayerDataGlobal.m_nHeroID");
+                controller_team_key = serializer.resolve_field_key("m_iTeamNum");
+                controller_hero_pawn_key = serializer.resolve_field_key("m_hHeroPawn");
+                controller_pawn_key = serializer.resolve_field_key("m_hPawn");
+            }
+
+            if let Some(serializer) = context.serializers().get(PLAYER_PAWN_CLASS) {
+                pawn_health_key = serializer.resolve_field_key("m_iHealth");
+                pawn_max_health_key = serializer.resolve_field_key("m_iMaxHealth");
+                pawn_team_key = serializer.resolve_field_key("m_iTeamNum");
+                pawn_life_state_key = serializer.resolve_field_key("m_lifeState");
+                pawn_current_souls_key =
+                    serializer.resolve_field_key("m_nCurrencies.m_nCurrencies");
+                pawn_spent_souls_key =
+                    serializer.resolve_field_key("m_nSpentCurrencies.m_nSpentCurrencies");
+                pawn_cell_keys = [
+                    serializer.resolve_field_key(
+                        "CBodyComponent.m_skeletonInstance.m_vecOrigin.m_cellX",
+                    ),
+                    serializer.resolve_field_key(
+                        "CBodyComponent.m_skeletonInstance.m_vecOrigin.m_cellY",
+                    ),
+                    serializer.resolve_field_key(
+                        "CBodyComponent.m_skeletonInstance.m_vecOrigin.m_cellZ",
+                    ),
+                ];
+                pawn_offset_keys = [
+                    serializer.resolve_field_key(
+                        "CBodyComponent.m_skeletonInstance.m_vecOrigin.m_vecX",
+                    ),
+                    serializer.resolve_field_key(
+                        "CBodyComponent.m_skeletonInstance.m_vecOrigin.m_vecY",
+                    ),
+                    serializer.resolve_field_key(
+                        "CBodyComponent.m_skeletonInstance.m_vecOrigin.m_vecZ",
+                    ),
+                ];
+            }
+            player_keys_resolved = true;
+        }
+
+        for (_, entity) in context.entities().iter() {
+            if !entity.active {
+                continue;
+            }
+
+            let class_name = entity.class_name.as_ref();
+            *current_counts.entry(class_name.to_string()).or_default() += 1;
+
+            if snapshots_scanned % FIELD_SAMPLE_INTERVAL == 0
+                && is_relevant_class(class_name)
+            {
+                if let Some(serializer) = context.serializers().get(class_name) {
+                    for (key, value) in &entity.fields {
+                        if let Some(field_path) = serializer.field_name_for_key(*key) {
+                            let key = (
+                                class_name.to_string(),
+                                field_path,
+                                field_value_kind(value).to_string(),
+                            );
+                            entity_field_stats
+                                .entry(key)
+                                .or_default()
+                                .entity_ids
+                                .insert((entity.index, entity.serial));
+                        }
+                    }
+                }
+            }
+        }
+
+        for (class_name, current_count) in current_counts {
+            let peak = class_peaks.entry(class_name).or_default();
+            *peak = (*peak).max(current_count);
+        }
+
+        if snapshots_scanned % FIELD_SAMPLE_INTERVAL == 0 {
+            field_sample_count += 1;
+        }
+
+        let tick = context.tick();
+        if tick >= next_player_sample_tick {
+            let mut players = Vec::<PlayerSample>::new();
+
+            for (_, controller) in context.entities().iter() {
+                if !controller.active
+                    || controller.class_name.as_ref() != PLAYER_CONTROLLER_CLASS
+                {
+                    continue;
+                }
+
+                // Boon maps controller entity indices 1..12 to anonymous 0-based slots.
+                let Some(slot_value) = controller.index.checked_sub(1) else {
+                    continue;
+                };
+                let Ok(slot) = u8::try_from(slot_value) else {
+                    continue;
+                };
+                if slot >= 12 {
+                    continue;
+                }
+
+                let pawn = controller
+                    .get_handle(controller_hero_pawn_key)
+                    .and_then(|handle| context.entities().get_by_handle(handle))
+                    .filter(|candidate| {
+                        candidate.class_name.as_ref() == PLAYER_PAWN_CLASS && candidate.active
+                    })
+                    .or_else(|| {
+                        controller
+                            .get_handle(controller_pawn_key)
+                            .and_then(|handle| context.entities().get_by_handle(handle))
+                            .filter(|candidate| {
+                                candidate.class_name.as_ref() == PLAYER_PAWN_CLASS
+                                    && candidate.active
+                            })
+                    });
+
+                let position = pawn.and_then(|player_pawn| {
+                    if has_fields(player_pawn, &pawn_cell_keys)
+                        && has_fields(player_pawn, &pawn_offset_keys)
+                    {
+                        let [x, y, _z] = boon::world_position(
+                            player_pawn,
+                            pawn_cell_keys,
+                            pawn_offset_keys,
+                        );
+                        Some((x, y))
+                    } else {
+                        None
+                    }
+                });
+
+                let team_num = pawn
+                    .and_then(|player_pawn| optional_i64(player_pawn, pawn_team_key))
+                    .or_else(|| optional_i64(controller, controller_team_key));
+
+                players.push(PlayerSample {
+                    slot,
+                    team_num,
+                    hero_id: optional_i64(controller, controller_hero_id_key),
+                    x: position.map(|xy| xy.0),
+                    y: position.map(|xy| xy.1),
+                    health: pawn.and_then(|p| optional_i64(p, pawn_health_key)),
+                    max_health: pawn.and_then(|p| optional_i64(p, pawn_max_health_key)),
+                    life_state: pawn.and_then(|p| optional_i64(p, pawn_life_state_key)),
+                    current_souls: pawn.and_then(|p| optional_i64(p, pawn_current_souls_key)),
+                    spent_souls: pawn.and_then(|p| optional_i64(p, pawn_spent_souls_key)),
+                });
+            }
+
+            players.sort_by_key(|player| player.slot);
+            if !players.is_empty() {
+                player_snapshots.push(PlayerSnapshot {
+                    tick,
+                    time_seconds: f64::from(tick) * tick_interval_seconds,
+                    players,
+                });
+            }
+
+            while next_player_sample_tick <= tick {
+                next_player_sample_tick =
+                    next_player_sample_tick.saturating_add(player_sample_interval.max(1));
+            }
+        }
+
+        if snapshots_scanned % 900 == 0 {
+            let _ = app.emit(
+                "replay-progress",
+                ReplayProgress {
+                    snapshots_scanned,
+                    field_sample_count,
+                    player_snapshot_count: player_snapshots.len() as u64,
+                },
+            );
+        }
+    }).map_err(|error| format!("Could not scan replay entity snapshots: {error}"))?;
+
+    let entity_classes = class_peaks
+        .into_iter()
+        .map(|(name, peak_instances)| ClassCountRow {
+            name,
+            peak_instances,
+        })
+        .collect();
+
+    let event_kinds = event_counts
+        .into_iter()
+        .map(|(name, count)| CountRow { name, count })
+        .collect();
+
+    let entity_fields = entity_field_stats
+        .into_iter()
+        .map(|((class_name, field_path, value_kind), stats)| EntityFieldRow {
+            class_name,
+            field_path,
+            value_kind,
+            distinct_entities: stats.entity_ids.len(),
+        })
+        .collect();
+
+    let event_fields = event_field_names
+        .into_iter()
+        .map(|(event_name, field_names)| EventFieldRow {
+            event_name,
+            field_names: field_names.into_iter().collect(),
+        })
+        .collect();
+
+    let parse_duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+
+    Ok(ReplayPreflightReport {
+        file_name,
+        map_name,
+        build_number,
+        duration_seconds,
+        tick_interval_seconds,
+        snapshots_scanned,
+        game_event_count,
+        entity_classes,
+        event_kinds,
+        entity_fields,
+        event_fields,
+        field_sample_interval: FIELD_SAMPLE_INTERVAL,
+        field_sample_count,
+        player_snapshots,
+        parse_duration_ms,
+        notes: "This is a local parser inspection report. It returns anonymous player-slot samples                 with candidate hero/team/position/health/life-state/currency values so they can be                 checked against the in-game replay. It never reads or returns player names or Steam IDs.                 The snapshots are diagnostic evidence, not an approved permanent gameplay data schema.                 A field must be compared with the game before it is treated as supported."
+            .to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_sample_interval_tracks_demo_tick_rate() {
+        assert_eq!(sample_interval_ticks(1.0 / 64.0), 64);
+        assert_eq!(sample_interval_ticks(1.0 / 30.0), 30);
+        assert_eq!(sample_interval_ticks(0.0), 64);
+        assert_eq!(sample_interval_ticks(f64::NAN), 64);
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![inspect_replay])
+        .run(tauri::generate_context!())
+        .expect("error while running Afterlock");
+}
