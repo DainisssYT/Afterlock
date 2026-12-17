@@ -97,3 +97,48 @@ Entities can remain in the parser's entity container after leaving the client's 
 **What is not confirmed yet:** actual player entity serializer paths, player position/team/hero/health/souls fields, map-object positions/states, camp soul values, intact breakable positions, the exact interpretation of the raw game-mode string, and the coordinate-to-map transform.
 
 **No gameplay-layer support is being claimed yet.** Ten real values still need to be compared with the in-game replay, and map-art rights must be checked before using Valve-derived artwork.
+
+
+## Flattened serializer schema — deeper inspection
+
+The replay's own `DEM_SendTables` command was decoded into its flattened serializer metadata. It contains **942 serializer definitions, 3,191 symbol strings, and 2,117 flattened field definitions**. The separate `DEM_ClassInfo` table contains 897 network class definitions.
+
+This is stronger evidence than the class catalogue alone: the following field names and types are in the schema carried by this exact replay. They remain **field-schema candidates**, not proof that the entity was active at every moment, that the field value was populated, or that its meaning matches the in-game HUD.
+
+| Serializer / class | Candidate fields found in its schema | Why it matters |
+|---|---|---|
+| `CCitadelPlayerPawn` (219 fields) | `m_iHealth` (int32), `m_iMaxHealth` (int32), `m_iTeamNum` (uint8), `m_lifeState` (uint8), controller handles, spawned/loading hero ID paths | Player health, team, life state and hero identity candidates |
+| `CCitadelPlayerController` (105 fields) | `m_iTeamNum` (uint8), pawn and hero-pawn handles; nested PlayerDataGlobal paths for `m_iLevel`, `m_iHealth`, `m_iHealthMax`, `m_bAlive`, `m_nHeroID`, `m_iGold`, `m_iGoldNetWorth`, `m_iDeaths`, `m_iPlayerKills`, `m_iPlayerAssists`, `m_iLastHits` and objective/hero damage | Links controller to pawn and provides likely match-summary/economy fields |
+| `CItemCrate` (82 fields) | `m_iHealth`, `m_iMaxHealth`, `m_iTeamNum`, `m_eLootType` | Crate state/type candidates |
+| `CCitadel_BreakableProp` (82 fields) | `m_iHealth`, `m_iMaxHealth`, `m_lifeState`, `m_iTeamNum`, `m_nGoldCost` | Breakable state candidates |
+| `CNPC_Trooper` (106 fields) | `m_iHealth`, `m_iMaxHealth`, `m_lifeState`, `m_iTeamNum`, `m_NPCState` | Trooper position/team/health state candidates |
+| `CCitadel_Pickup_Health` (83 fields) | Standard entity/base-component fields | Healing pickup candidate; no specific health-payload field confirmed in this inspection |
+| `CCitadel_Pickup_SoulBag` (84 fields) | `m_iGoldReward` | Soul-bag reward candidate |
+| `CNPC_MidBoss` (104 fields) | `m_iHealth`, `m_iMaxHealth`, `m_lifeState`, `m_iTeamNum`, `m_NPCState` | Mid-Boss health/state candidates |
+| `CNPC_Boss_Tier3` (108 fields) | Common NPC health/state fields plus `m_eAliveState` | Structure/boss state candidate |
+| `CNPC_BarrackBoss` (106 fields) | Common NPC health/state fields | Guardian/Walker/Barracks-family state candidate; precise semantic mapping still required |
+| `CCitadel_Nano_Predatory_Statue` (83 fields) | Base entity/component fields | Statue candidate; active instances must be checked |
+| `CCitadelGameRules` (73 fields) | `m_vecNeutralCampTimerOrigins`, `m_vecNeutralCampNextSpawnTimes`, `m_vecNeutralCampTimerIsMidBoss`, game-state start/end and state fields | Promising source for fixed neutral-camp positions/timers; values and vector indexing still require validation |
+
+### Player world-position candidate
+
+The pawn's body component points to a `CBodyComponentBaseAnimGraph`-family serializer. The nested skeleton-origin serializer defines split coordinates:
+
+- `m_cellX`, `m_cellY`, `m_cellZ` (uint16)
+- `m_vecX`, `m_vecY`, `m_vecZ` (networked quantized-float components)
+- `m_nOutsideWorld` (uint16)
+
+These are cell + in-cell offset pieces, not three standalone world-position floats. The final resolved property paths must be taken from Boon's serializer lookup in the live parser report, then combined with the correct cell/offset conversion. Do not plot only the offset components.
+
+### What can safely be concluded
+
+- **Health/team/life state:** schema definitions exist for player pawns and relevant NPCs.
+- **Hero identity:** candidate hero ID paths exist on the pawn/controller records.
+- **Economy:** controller PlayerDataGlobal exposes gold/net-worth candidate properties; a CurrencyChanged user-message stream is present.
+- **Camps:** game-rules fields expose camp timer origins and next-spawn times, which may help build a patch-versioned camp-position list.
+- **Breakables:** crate/breakable schemas expose health/state/loot fields, but a full intact-object world list is not established by this alone.
+- **Positions:** a split world-coordinate serializer exists, but its full final property path, value decoding and transform to the supplied map image still need cross-checking.
+
+### Still required
+
+The app's sampled field report must confirm which of these schema candidates actually occur on active entity instances during the supplied replay. Then choose ten timestamps/values and compare parser output with the in-game replay. Only after that should the first permanent replay snapshot data model and the Stage 1 map coordinate transform be approved.

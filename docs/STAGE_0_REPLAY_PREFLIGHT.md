@@ -98,3 +98,10 @@ Drag the uncompressed .dem replay into the desktop window. The report lists acti
 - The app does not upload the replay or its parsed data.
 
 This is not a Stage 0 completion claim.
+
+
+## Additional schema evidence from the supplied replay
+
+Manual decoding of the replay's flattened serializer metadata found candidate fields for player health/max health/team/life state, controller-to-pawn and hero handles, hero ID, player gold/net worth, trooper/boss health, crate health/loot type, Soul Bag reward, and game-rules neutral-camp timer origins. The player pawn's body/skeleton serializer also defines cell coordinates and in-cell coordinate components. See [Stage 0 replay findings](STAGE_0_REPLAY_FINDINGS.md) for the complete class-by-class inventory.
+
+**These are schema definitions, not verified live field values.** The app's sampled report must show them on active entities, and ten timestamped values must be compared with the game before any of these fields are marked supported.
