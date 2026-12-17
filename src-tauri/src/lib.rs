@@ -468,6 +468,20 @@ fn inspect_replay_file(
         snapshots_scanned += 1;
         let mut current_counts = BTreeMap::<String, usize>::new();
 
+        let game_time = modifier_clock.game_time(context);
+        let modifier_changes = modifier_state.as_mut()
+            .map(|state| state.update(context, game_time))
+            .unwrap_or_default();
+        if let Some(state) = urn_state.as_mut() {
+            for change in state.update(&modifier_changes, game_time, false) {
+                if change.kind == boon::urn::UrnEventKind::PickedUp {
+                    carrier_pawns.insert(change.parent);
+                } else {
+                    carrier_pawns.remove(&change.parent);
+                }
+            }
+        }
+
         if !player_keys_resolved {
             if let Some(serializer) = context.serializers().get(PLAYER_CONTROLLER_CLASS) {
                 controller_hero_id_key =
