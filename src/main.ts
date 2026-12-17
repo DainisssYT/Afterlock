@@ -7,6 +7,9 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 import infoIcon from "../assets/icons/tabler/info-circle.svg?url";
 import routeIcon from "../assets/icons/tabler/route.svg?url";
+import { fitImageContain, projectWorldPosition, worldToMapFraction } from "./map-geometry.js";
+import { buildMapEndpointUrl, getTrustedMapImageUrl, isCurrentMapLoad } from "./map-assets.js";
+import { findSnapshotIndexAtOrBefore } from "./replay-playback.js";
 
 interface CountRow {
   name: string;
@@ -383,25 +386,10 @@ function renderPlayerMapLegend(): void {
 }
 
 
-function worldToMapFraction(x: number, y: number, radius: number): { left: number; top: number } {
-  return { left: (x + radius) / (2 * radius), top: (radius - y) / (2 * radius) };
-}
-
 async function fetchJson<T>(url: string): Promise<T> {
   const response = await fetch(url, { headers: { Accept: "application/json" } });
   if (!response.ok) throw new Error("Map service returned HTTP " + response.status + ".");
   return await response.json() as T;
-}
-
-function trustedMapImageUrl(value: string | undefined): string | null {
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && url.hostname === "assets-bucket.deadlock-api.com"
-      ? url.href : null;
-  } catch {
-    return null;
-  }
 }
 
 function loadMapImage(image: HTMLImageElement, url: string | null): Promise<void> {
@@ -419,19 +407,18 @@ function loadMapImage(image: HTMLImageElement, url: string | null): Promise<void
 }
 
 function updateMapArtLayout(canvasWidth: number, canvasHeight: number): { x: number; y: number; width: number; height: number } | null {
-  const imageWidth = playerMapBaseImage.naturalWidth;
-  const imageHeight = playerMapBaseImage.naturalHeight;
-  if (imageWidth <= 0 || imageHeight <= 0) return null;
-  const scale = Math.min(canvasWidth / imageWidth, canvasHeight / imageHeight);
-  const width = imageWidth * scale;
-  const height = imageHeight * scale;
-  const x = (canvasWidth - width) / 2;
-  const y = (canvasHeight - height) / 2;
-  playerMapArt.style.left = x + "px";
-  playerMapArt.style.top = y + "px";
-  playerMapArt.style.width = width + "px";
-  playerMapArt.style.height = height + "px";
-  return { x, y, width, height };
+  const fitted = fitImageContain(
+    playerMapBaseImage.naturalWidth,
+    playerMapBaseImage.naturalHeight,
+    canvasWidth,
+    canvasHeight,
+  );
+  if (!fitted) return null;
+  playerMapArt.style.left = fitted.x + "px";
+  playerMapArt.style.top = fitted.y + "px";
+  playerMapArt.style.width = fitted.width + "px";
+  playerMapArt.style.height = fitted.height + "px";
+  return fitted;
 }
 
 function showMapLoadError(error: unknown): void {
@@ -476,7 +463,7 @@ async function loadDeadlockMapAssets(): Promise<void> {
     let clientVersion: number | null = null;
     try {
       const versions = await fetchJson<number[]>(DEADLOCK_ASSET_API + "/client-versions");
-      if (loadGeneration !== mapLoadGeneration) return;
+      if (!isCurrentMapLoad(loadGeneration, mapLoadGeneration)) return;
       if (Array.isArray(versions)) {
         const valid = versions.filter((version) => Number.isSafeInteger(version) && version > 0)
           .sort((a, b) => a - b);
@@ -486,31 +473,30 @@ async function loadDeadlockMapAssets(): Promise<void> {
       // The map endpoint defaults to its latest available version.
     }
 
-    const mapUrl = DEADLOCK_ASSET_API + "/map" +
-      (clientVersion === null ? "" : "?client_version=" + clientVersion);
+    const mapUrl = buildMapEndpointUrl(DEADLOCK_ASSET_API, clientVersion);
     const data = await fetchJson<DeadlockMapResponse>(mapUrl);
-    if (loadGeneration !== mapLoadGeneration) return;
+    if (!isCurrentMapLoad(loadGeneration, mapLoadGeneration)) return;
     const radius = Number(data.radius);
     if (!Number.isFinite(radius) || radius <= 0) {
       throw new Error("The map service returned an invalid minimap radius.");
     }
 
     const images = data.images;
-    const baseUrl = trustedMapImageUrl(images?.mid) ?? trustedMapImageUrl(images?.minimap);
+    const baseUrl = getTrustedMapImageUrl(images?.mid) ?? getTrustedMapImageUrl(images?.minimap);
     if (!baseUrl) throw new Error("The map service did not provide a trusted top-down map layer.");
 
     await loadMapImage(playerMapBaseImage, baseUrl);
     await Promise.all([
-      loadMapImage(playerMapTunnelsImage, trustedMapImageUrl(images?.mid_tunnels)).catch(() => {
+      loadMapImage(playerMapTunnelsImage, getTrustedMapImageUrl(images?.mid_tunnels)).catch(() => {
         playerMapTunnelsImage.hidden = true;
         playerMapTunnelsImage.removeAttribute("src");
       }),
-      loadMapImage(playerMapRatTunnelsImage, trustedMapImageUrl(images?.rat_tunnels)).catch(() => {
+      loadMapImage(playerMapRatTunnelsImage, getTrustedMapImageUrl(images?.rat_tunnels)).catch(() => {
         playerMapRatTunnelsImage.hidden = true;
         playerMapRatTunnelsImage.removeAttribute("src");
       }),
     ]);
-    if (loadGeneration !== mapLoadGeneration) return;
+    if (!isCurrentMapLoad(loadGeneration, mapLoadGeneration)) return;
     if (playerMapBaseImage.naturalWidth <= 0 || playerMapBaseImage.naturalHeight <= 0) {
       throw new Error("The loaded map image has no valid dimensions.");
     }
@@ -536,9 +522,9 @@ async function loadDeadlockMapAssets(): Promise<void> {
       " via Deadlock API. Player X/Y uses the game's minimap transform; the replay build is shown separately.";
     renderPlayerMap(currentSnapshotIndex);
   })().catch((error: unknown) => {
-    if (loadGeneration === mapLoadGeneration) showMapLoadError(error);
+    if (isCurrentMapLoad(loadGeneration, mapLoadGeneration)) showMapLoadError(error);
   }).finally(() => {
-    if (loadGeneration === mapLoadGeneration) deadlockMapAssetsPromise = null;
+    if (isCurrentMapLoad(loadGeneration, mapLoadGeneration)) deadlockMapAssetsPromise = null;
   });
   return deadlockMapAssetsPromise;
 }
@@ -563,14 +549,8 @@ function renderPlayerMap(index: number): void {
   if (!viewport) return;
   const snapshot = currentPlayerSnapshots[index];
 
-  const project = (x: number, y: number): { x: number; y: number } | null => {
-    const normalized = worldToMapFraction(x, y, deadlockMapRadius);
-    if (normalized.left < 0 || normalized.left > 1 || normalized.top < 0 || normalized.top > 1) return null;
-    return {
-      x: viewport.x + normalized.left * viewport.width,
-      y: viewport.y + normalized.top * viewport.height,
-    };
-  };
+  const project = (x: number, y: number): { x: number; y: number } | null =>
+    projectWorldPosition(x, y, deadlockMapRadius, viewport);
 
   const visiblePlayers = snapshot
     ? snapshot.players.filter((player) => hasWorldPosition(player) && project(player.x as number, player.y as number) !== null)
@@ -702,13 +682,11 @@ function advancePlaybackFrame(nowMs: number): void {
     lastPlaybackFrameMs = nowMs;
   }
 
-  let nextIndex = currentSnapshotIndex;
-  while (
-    nextIndex + 1 < currentPlayerSnapshots.length &&
-    currentPlayerSnapshots[nextIndex + 1].time_seconds <= playbackElapsedSeconds
-  ) {
-    nextIndex += 1;
-  }
+  const targetIndex = findSnapshotIndexAtOrBefore(
+    currentPlayerSnapshots,
+    playbackElapsedSeconds,
+  );
+  const nextIndex = Math.max(currentSnapshotIndex, targetIndex);
 
   if (nextIndex !== currentSnapshotIndex) {
     renderPlayerSnapshot(nextIndex, true);

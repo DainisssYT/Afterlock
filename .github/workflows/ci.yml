@@ -23,6 +23,8 @@ jobs:
           node-version: 22
       - name: Install frontend dependencies
         run: npm install
+      - name: Run frontend regression tests
+        run: npm test
       - name: Build frontend
         run: npm run build
 
