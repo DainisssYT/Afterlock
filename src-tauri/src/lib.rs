@@ -34,6 +34,7 @@ fn copy_decompressed_with_limit<R: Read, W: Write>(
     mut reader: R,
     writer: &mut W,
     max_bytes: u64,
+    limit_description: &str,
 ) -> Result<(), String> {
     let mut buffer = [0_u8; 64 * 1024];
     let mut total_bytes = 0_u64;
@@ -49,7 +50,7 @@ fn copy_decompressed_with_limit<R: Read, W: Write>(
         total_bytes = total_bytes.saturating_add(bytes_read as u64);
         if total_bytes > max_bytes {
             return Err(format!(
-                "The decompressed replay exceeds Afterlock's {max_bytes} byte safety limit."
+                "The decompressed replay exceeds Afterlock's {limit_description} safety limit."
             ));
         }
 
@@ -68,7 +69,7 @@ fn copy_decompressed_limited<R: Read, W: Write>(
     reader: R,
     writer: &mut W,
 ) -> Result<(), String> {
-    copy_decompressed_with_limit(reader, writer, MAX_DECOMPRESSED_REPLAY_BYTES)
+    copy_decompressed_with_limit(reader, writer, MAX_DECOMPRESSED_REPLAY_BYTES, "2 GiB")
 }
 
 fn decompress_replay<R: Read, W: Write>(
@@ -621,7 +622,7 @@ mod tests {
         let input = b"12345";
         let mut output = Vec::new();
 
-        let error = copy_decompressed_with_limit(&input[..], &mut output, 4).unwrap_err();
+        let error = copy_decompressed_with_limit(&input[..], &mut output, 4, "4 byte").unwrap_err();
         assert!(error.contains("4 byte safety limit"));
     }
 
@@ -630,14 +631,14 @@ mod tests {
         let input = b"1234";
         let mut output = Vec::new();
 
-        copy_decompressed_with_limit(&input[..], &mut output, 4).unwrap();
+        copy_decompressed_with_limit(&input[..], &mut output, 4, "4 byte").unwrap();
         assert_eq!(output, input);
     }
 
     #[test]
     fn empty_decompression_stream_is_valid_and_empty() {
         let mut output = Vec::new();
-        copy_decompressed_with_limit(&[][..], &mut output, 0).unwrap();
+        copy_decompressed_with_limit(&[][..], &mut output, 0, "0 byte").unwrap();
         assert!(output.is_empty());
     }
 
