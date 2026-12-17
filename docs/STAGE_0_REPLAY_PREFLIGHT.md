@@ -11,7 +11,7 @@
 
 - Tauri v2 desktop shell with a TypeScript/Vite frontend.
 - Native Tauri file-drop handling.
-- Boon Rust parser pinned to boon-deadlock 0.20.0.
+- Boon Rust parser pinned to boon-deadlock 0.21.0, which provides the modifier/Urn state helpers used for carrier tracking.
 - Local parser preflight:
   - Opens raw .dem files and locally decompresses Zstandard- or BZip2-compressed replay downloads before verifying them. Compression is detected by file signature, independent of filename extension; decompressed output is limited to 2 GiB and held in a temporary local file.
   - Reads map/build metadata and replay duration.
@@ -20,6 +20,9 @@
   - Every 256 parser snapshots, samples currently active entities of relevant classes and resolves their decoded field paths and primitive value types using the class serializer.
 - Samples anonymous player controller slots at approximately 10 Hz (replay tick-rate adapted), following hero-pawn/pawn handles and exposing candidate team, hero ID, full 3D world position (X/Y/Z), health, life-state, current-currency and spent-currency values in a local scrubber. Z is now retained for future height-aware rendering, but its ground-level reference and underground thresholds are not yet validated. The full sampled replay timeline is preloaded into memory before playback.
 - Computes player sample times from the replay playback duration/tick count; positions combine Source 2 cell coordinates with in-cell offsets using Boon's world-position helper. Map markers interpolate between these denser samples; movement trails are incrementally cached so playback does not rebuild the entire history every display frame.
+- Samples active dynamic map entities at approximately 5 Hz, preserving identity (entity index + serial), team, X/Y/Z and optional health. The current live class mapping covers lane/neutral troopers, Guardians, Walkers, base Guardians, shrines, Patrons, Mid-Boss, the Urn pickup, Sinner's Sacrifice machines and breakable props. PVS-inactive entities are not treated as destroyed.
+- Draws versioned static placements supplied by the Deadlock map-assets endpoint: wooden crates, tough crates, golden statues, Urn spawns/pads, healing-snack spawners, shops and additional interactables; neutral camps are also drawn from map metadata. Static and live layers have independent visibility controls.
+- Detects a player carrying the Urn from Boon's Urn modifier-state transitions and marks that player's anonymous map marker with a gold Urn indicator when the required cached Boon data catalog is available. If the catalog is unavailable, the report marks carrier tracking as unavailable rather than guessing from proximity or an invisible pickup.
   - Unions legacy game-event key names without returning event values.
   - Emits progress updates.
 - Zstandard and BZip2 signature detection independent of extension, with streaming decompression into a temporary local file. A 2 GiB decompressed-size limit protects local disk space.
@@ -63,7 +66,13 @@ The distinct-entity count means: unique entity slot + serial pairs where that fi
 | Health / max health / alive | Pawn health, max-health and life-state fields are sampled | Extraction implemented; compare at 10 known moments |
 | Souls / unspent souls | Current and spent currency fields are sampled separately | Extraction implemented; confirm what the HUD exposes before deriving unspent souls |
 | Neutral camps / Haunts | Candidate neutral class definitions exist in the class catalogue | Not validated |
-| Wooden / Tough crates | Crate and breakable class definitions exist | Not validated |
+| Wooden / Tough crates | Static map-entity positions from the versioned map API; live breakable entities are sampled separately | Static positions implemented; destruction state not yet validated |
+| Golden statues | Static golden_statues map entities | Versioned map placements implemented; actual pickup/broken state not tracked |
+| Lane/neutral troopers | Live replay classes sampled at ~5 Hz | Map layer implemented; in-game coordinates/team values still need validation |
+| Guardians / Walkers / shrines | Live replay objective classes sampled with team/health values | Map layer implemented; team and health semantics still need validation |
+| Sinner's Sacrifice machines | Live replay classes sampled at ~5 Hz | Map layer implemented; still requires a replay comparison |
+| Soul Urn / carrier | World pickup sampled; carrier inferred from the Urn modifier state if the data catalog is available | Pickup marker and carrier badge implemented; catalog availability and carry timing still need runtime validation |
+| Other fixed interactables | Versioned map entities, including shops, healing snacks, bells, bounce pads, ropes, veils, vents, teleporters and rift spawn points | Static map layer implemented; current per-match state is not represented |
 | Healing Snacks | Health-pickup class definition exists | Not validated |
 | Objectives / health | Boss/structure class definitions and boss damage/kill messages exist | Not validated |
 | Troopers | Trooper class definitions exist | Not validated |
@@ -79,11 +88,12 @@ The distinct-entity count means: unique entity slot + serial pairs where that fi
 2. Review the entity field inventory for player pawns/controllers, troopers, crates, breakables, health snacks, camps and objectives. The report lists paths and types but no raw values.
 3. Identify the exact cell + offset fields for player world positions. Boon provides a helper that combines these coordinate components; do not use offset fields alone. Compare Z values for players on trooper lanes, elevated walkways and underground sections to establish a trustworthy local ground-height reference before using Z to toggle tunnel artwork or scale markers.
 4. Identify and validate team, hero, health, max health, alive state, souls and unspent souls.
-5. Confirm whether breakables are represented while intact, or whether the app needs a static position list per map version.
-6. Cross-check ten values at known moments against the in-game replay. Record timestamp, field, parser value, in-game value and pass/fail in a local test note. Keep the report private and do not commit player-identifying values.
-7. Confirm whether deathmatch is the internal label for the user's reported Standard mode.
-8. Verify rights for any Valve-derived map image or geometry. Do not copy game textures or extracted map art into the project without permission.
-9. Only after these checks, propose the permanent, versioned replay snapshot/object/event data records for approval.
+5. Compare the newly drawn wooden/tough crate and golden-statue positions with the actual map. Static map markers represent known placements; they do not yet disappear when an object is broken. Add destruction-state handling only when the replay provides a reliable break/despawn signal.
+6. Validate team coloring for friendly/enemy shrines, Guardian/Walker positions, trooper positions and Sinner's Sacrifice machine positions. Verify the Urn carrier badge at pickup, while carrying, on drop and on delivery. Check the urn_tracking_available value; a missing Boon data catalog means carrier detection is unavailable for that scan.
+7. Cross-check ten values at known moments against the in-game replay. Record timestamp, field, parser value, in-game value and pass/fail in a local test note. Keep the report private and do not commit player-identifying values.
+8. Confirm whether deathmatch is the internal label for the user's reported Standard mode.
+9. Verify rights for any Valve-derived map image or geometry. Do not copy game textures or extracted map art into the project without permission.
+10. Only after these checks, propose the permanent, versioned replay snapshot/object/event data records for approval.
 
 ## Running locally
 
@@ -94,12 +104,12 @@ npm install
 npm run tauri dev
 ~~~
 
-Drag a raw .dem, Valve .dem.bz2, or .zst replay into the desktop window. Compression is detected from its contents. The report lists active classes, sampled entity field paths/types, event counts, event key names and a one-second anonymous player snapshot scrubber. Use the scrubber to compare the values with the in-game replay. It is not yet a playable map or a claim that every planned data layer is supported.
+Drag a raw .dem, Valve .dem.bz2, or .zst replay into the desktop window. Compression is detected from its contents. The map shows preloaded player positions, sampled live entities and versioned static map placements; its layer controls can hide props, troopers, objectives, the Urn, Sinner's Sacrifice machines and other interactables. Use the scrubber to compare the values with the in-game replay. It is not yet a claim that every planned data layer or state transition has been validated.
 
 ## Dependencies and compatibility
 
 - Tauri v2 is the framework selected in the development plan.
-- Boon is pinned exactly to 0.20.0. That release depends on pbdems2 0.4.4, which provides entity state, serializer-backed field paths, and playback snapshots.
+- Boon is pinned exactly to 0.21.0. The parser is deliberately pinned so parsing behavior does not silently change on an update. This version also provides modifier-state helpers used to identify an Urn carrier.
 - The parser version is deliberately pinned so parsing behavior does not silently change on an update.
 - The app accepts uncompressed .dem files and detects/decompresses Zstandard and BZip2 streams locally, irrespective of filename extension. Decompressed output is capped at 2 GiB.
 - The app does not upload the replay or its parsed data.
