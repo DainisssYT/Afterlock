@@ -586,7 +586,7 @@ mod tests {
         let mut decoded = Vec::new();
 
         decompress_replay(&compressed[..], ReplayCompression::Zstandard, &mut decoded).unwrap();
-        assert_eq!(decoded.as_slice(), original);
+        assert_eq!(decoded.as_slice(), &original[..]);
     }
 
     #[test]
@@ -599,7 +599,7 @@ mod tests {
         let mut decoded = Vec::new();
 
         decompress_replay(&compressed[..], ReplayCompression::Bzip2, &mut decoded).unwrap();
-        assert_eq!(decoded.as_slice(), original);
+        assert_eq!(decoded.as_slice(), &original[..]);
     }
 
     #[test]
