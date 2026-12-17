@@ -8,7 +8,7 @@
 - Native Tauri file-drop handling.
 - Boon Rust parser pinned to boon-deadlock 0.20.0.
 - Local parser preflight:
-  - Opens an uncompressed .dem file and verifies it.
+  - Opens raw .dem files and locally decompresses Zstandard- or BZip2-compressed replay downloads before verifying them. Compression is detected by file signature, independent of filename extension; decompressed output is limited to 2 GiB and held in a temporary local file.
   - Reads map/build metadata and replay duration.
   - Counts raw event names and reports event counts.
   - Streams entity snapshots and reports peak **active** entity counts by class.
@@ -17,7 +17,7 @@
 - Computes player sample times from the replay playback duration/tick count; positions combine Source 2 cell coordinates with in-cell offsets using Boon's world-position helper.
   - Unions legacy game-event key names without returning event values.
   - Emits progress updates.
-- Zstandard signature detection independent of extension. Decompression is not wired in yet.
+- Zstandard and BZip2 signature detection independent of extension, with streaming decompression into a temporary local file. A 2 GiB decompressed-size limit protects local disk space.
 - Privacy-aware output: no Steam IDs, player names or raw event values are read or returned. The local player inspector does show numeric match-state values (positions, health, hero/team IDs and currencies) so the user can compare them with the game. These diagnostic samples are never uploaded.
 - Windows .ico and Linux/other .png Tauri app icons.
 - Frontend typecheck/build plus Windows/Linux Rust compile checks in GitHub Actions.
@@ -89,14 +89,14 @@ npm install
 npm run tauri dev
 ~~~
 
-Drag the uncompressed .dem replay into the desktop window. The report lists active classes, sampled entity field paths/types, event counts, event key names and a one-second anonymous player snapshot scrubber. Use the scrubber to compare the values with the in-game replay. It is not yet a playable map or a claim that every planned data layer is supported.
+Drag a raw .dem, Valve .dem.bz2, or .zst replay into the desktop window. Compression is detected from its contents. The report lists active classes, sampled entity field paths/types, event counts, event key names and a one-second anonymous player snapshot scrubber. Use the scrubber to compare the values with the in-game replay. It is not yet a playable map or a claim that every planned data layer is supported.
 
 ## Dependencies and compatibility
 
 - Tauri v2 is the framework selected in the development plan.
 - Boon is pinned exactly to 0.20.0. That release depends on pbdems2 0.4.4, which provides entity state, serializer-backed field paths, and playback snapshots.
 - The parser version is deliberately pinned so parsing behavior does not silently change on an update.
-- The app currently accepts uncompressed .dem files. It detects Zstandard-compressed files and returns a clear message, but decompression is not yet included.
+- The app accepts uncompressed .dem files and detects/decompresses Zstandard and BZip2 streams locally, irrespective of filename extension. Decompressed output is capped at 2 GiB.
 - The app does not upload the replay or its parsed data.
 
 This is not a Stage 0 completion claim.
