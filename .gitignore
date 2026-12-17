@@ -1,0 +1,27 @@
+# Frontend
+node_modules/
+dist/
+
+# Rust / Tauri
+/src-tauri/target/
+/src-tauri/gen/schemas/
+
+# Local replay files and private test outputs
+*.dem
+*.bz2
+*.zst
+/reference-replays/
+/tests/local-reference/
+
+# Local environment and signing material
+.env
+.env.*
+!.env.example
+*.key
+*.sig
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

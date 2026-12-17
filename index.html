@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Afterlock — a local Deadlock replay coach."
+    />
+    <meta name="theme-color" content="#0e1116" />
+    <title>Afterlock — Deadlock Replay Coach</title>
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <a class="brand" href="#" aria-label="Afterlock home">
+          <span class="brand-mark">A</span>
+          <span class="brand-copy">
+            <strong>AFTERLOCK</strong>
+            <small>DEADLOCK REPLAY COACH</small>
+          </span>
+        </a>
+
+        <div class="topbar-context">
+          <span class="context-dot"></span>
+          <span id="match-context">NO REPLAY LOADED</span>
+        </div>
+
+        <div class="topbar-actions">
+          <button class="button button-subtle" id="how-to-load" type="button">
+            <img class="button-icon" id="info-icon" alt="" />
+            How to load
+          </button>
+          <button class="button button-primary" id="clear-replay" type="button" disabled>
+            Clear replay
+          </button>
+        </div>
+      </header>
+
+      <main class="shell">
+        <section class="workspace" aria-label="Replay workspace">
+          <div class="workspace-heading">
+            <div>
+              <p class="eyebrow">STAGE 0 <span>/</span> PROOF OF CONCEPT</p>
+              <h1>Replay preflight</h1>
+              <p class="subheading">
+                Verify what the replay actually contains before building map layers.
+              </p>
+            </div>
+            <div class="local-badge">
+              <span class="local-dot"></span>
+              Runs locally
+            </div>
+          </div>
+
+          <section class="map-shell" id="drop-target" aria-label="Replay drop area">
+            <div class="map-grid" aria-hidden="true"></div>
+            <div class="map-watermark" aria-hidden="true">AFTERLOCK</div>
+
+            <div class="drop-state" id="drop-state">
+              <div class="drop-icon-wrap">
+                <img id="route-icon" alt="" />
+              </div>
+              <p class="eyebrow">LOCAL REPLAY ANALYSIS</p>
+              <h2>Drop a Deadlock replay here</h2>
+              <p class="drop-copy">
+                Start with an uncompressed <code>.dem</code> file. The parser will inspect
+                match metadata, event names and entity classes.
+              </p>
+              <div class="drop-formats">
+                <span>.dem</span>
+                <span>Drag &amp; drop</span>
+                <span>No upload</span>
+              </div>
+              <p class="drop-footnote">
+                Your replay stays on this computer. Nothing is sent to a server.
+              </p>
+            </div>
+
+            <div class="analysis-state" id="analysis-state" hidden>
+              <div class="spinner"></div>
+              <h2 id="analysis-title">Inspecting replay…</h2>
+              <p id="analysis-progress" aria-live="polite">
+                Reading replay metadata and scanning entity snapshots.
+              </p>
+            </div>
+
+            <div class="drag-overlay" id="drag-overlay" hidden>
+              <div class="drag-overlay-card">
+                <span class="drag-check">↓</span>
+                <strong>Drop replay to analyse</strong>
+                <small>One file at a time</small>
+              </div>
+            </div>
+          </section>
+
+          <section class="results" id="results" hidden aria-live="polite">
+            <div class="results-heading">
+              <div>
+                <p class="eyebrow">PARSER OUTPUT</p>
+                <h2 id="result-file">Replay report</h2>
+              </div>
+              <span class="result-status" id="result-status">SCAN COMPLETE</span>
+            </div>
+
+            <div class="metric-grid">
+              <article class="metric-card">
+                <span>Map name</span>
+                <strong id="metric-map">—</strong>
+              </article>
+              <article class="metric-card">
+                <span>Game build</span>
+                <strong id="metric-build">—</strong>
+              </article>
+              <article class="metric-card">
+                <span>Replay duration</span>
+                <strong id="metric-duration">—</strong>
+              </article>
+              <article class="metric-card">
+                <span>Snapshots scanned</span>
+                <strong id="metric-snapshots">—</strong>
+              </article>
+            </div>
+
+            <div class="report-columns">
+              <article class="report-card">
+                <div class="card-heading">
+                  <div>
+                    <h3>Entity classes</h3>
+                    <p>Peak active count observed in a parser snapshot.</p>
+                  </div>
+                  <span class="count-pill" id="entity-class-count">0</span>
+                </div>
+                <div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr><th>Class name</th><th>Peak</th></tr>
+                    </thead>
+                    <tbody id="entity-class-rows">
+                      <tr><td colspan="2" class="empty-cell">No replay inspected yet.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </article>
+
+              <article class="report-card">
+                <div class="card-heading">
+                  <div>
+                    <h3>Game events</h3>
+                    <p>Raw event-name counts extracted by Boon.</p>
+                  </div>
+                  <span class="count-pill" id="game-event-count">0</span>
+                </div>
+                <div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr><th>Event name</th><th>Count</th></tr>
+                    </thead>
+                    <tbody id="game-event-rows">
+                      <tr><td colspan="2" class="empty-cell">No replay inspected yet.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </article>
+            </div>
+            <p class="report-note" id="report-note"></p>
+          </section>
+        </section>
+
+        <aside class="validation-panel" aria-label="Stage 0 validation checklist">
+          <div class="panel-top">
+            <div>
+              <p class="eyebrow">DEVELOPMENT PLAN</p>
+              <h2>Stage 0 checks</h2>
+            </div>
+            <span class="stage-pill">IN PROGRESS</span>
+          </div>
+
+          <p class="panel-description">
+            These checks decide which replay fields can safely power the map.
+          </p>
+
+          <div class="check-group">
+            <div class="check-title">
+              <span class="check-index">01</span>
+              <strong>Replay metadata</strong>
+            </div>
+            <div class="check-row" id="check-metadata">
+              <span>Map, build and duration</span>
+              <em class="state state-waiting">WAITING</em>
+            </div>
+            <div class="check-title">
+              <span class="check-index">02</span>
+              <strong>Player snapshots</strong>
+            </div>
+            <div class="check-row">
+              <span>12 heroes and stable identities</span>
+              <em class="state state-unknown">NOT VERIFIED</em>
+            </div>
+            <div class="check-row">
+              <span>Position, health and alive state</span>
+              <em class="state state-unknown">NOT VERIFIED</em>
+            </div>
+            <div class="check-row">
+              <span>Souls and unspent souls</span>
+              <em class="state state-unknown">NOT VERIFIED</em>
+            </div>
+          </div>
+
+          <div class="check-group">
+            <div class="check-title">
+              <span class="check-index">03</span>
+              <strong>World objects</strong>
+            </div>
+            <div class="check-row">
+              <span>Haunts and soul values</span>
+              <em class="state state-unknown">NOT VERIFIED</em>
+            </div>
+            <div class="check-row">
+              <span>Wooden and Tough crates</span>
+              <em class="state state-unknown">NOT VERIFIED</em>
+            </div>
+            <div class="check-row">
+              <span>Healing Snacks and objectives</span>
+              <em class="state state-unknown">NOT VERIFIED</em>
+            </div>
+            <div class="check-row">
+              <span>Troopers, Urn and statues</span>
+              <em class="state state-unknown">NOT VERIFIED</em>
+            </div>
+          </div>
+
+          <div class="check-group">
+            <div class="check-title">
+              <span class="check-index">04</span>
+              <strong>Events and map rights</strong>
+            </div>
+            <div class="check-row">
+              <span>Deaths, damage, pickups and breaks</span>
+              <em class="state state-unknown">NOT VERIFIED</em>
+            </div>
+            <div class="check-row">
+              <span>Actual map image / geometry rights</span>
+              <em class="state state-manual">MANUAL CHECK</em>
+            </div>
+          </div>
+
+          <div class="panel-warning">
+            <span class="warning-symbol">!</span>
+            <p>
+              Raw entity-class names do not prove that a specific field is available.
+              Nothing is marked verified until it is checked against a real replay.
+            </p>
+          </div>
+
+          <div class="panel-footer">
+            <span class="footer-dot"></span>
+            <span id="status-line" aria-live="polite">Waiting for a replay file.</span>
+          </div>
+        </aside>
+      </main>
+
+      <footer class="bottom-bar">
+        <div class="timeline-left">
+          <span class="timeline-label">REPLAY TIMELINE</span>
+          <span class="timeline-muted">Disabled until replay snapshots are validated.</span>
+        </div>
+        <div class="timeline-track" aria-hidden="true">
+          <span class="timeline-track-fill"></span>
+        </div>
+        <span class="timeline-time">00:00 <span>/</span> 00:00</span>
+      </footer>
+
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+      <dialog class="help-dialog" id="help-dialog">
+        <form method="dialog">
+          <button class="dialog-close" aria-label="Close">×</button>
+        </form>
+        <p class="eyebrow">STAGE 0 · LOCAL TEST</p>
+        <h2>How to load a replay</h2>
+        <p>
+          Drag a Deadlock replay file from Windows Explorer or your Linux file manager
+          and drop it anywhere inside the Afterlock window.
+        </p>
+        <p>
+          This first build accepts uncompressed <code>.dem</code> files. It recognises
+          Zstandard-compressed files by their content signature, but decompression is
+          not wired into this proof of concept yet.
+        </p>
+        <p class="dialog-note">
+          The native Open-file picker is intentionally not added yet: the project plan
+          asks for approval before adding new libraries. Drag-and-drop uses Tauri's
+          built-in file-drop event.
+        </p>
+        <button class="button button-primary dialog-done" type="button" id="close-help">Got it</button>
+      </dialog>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

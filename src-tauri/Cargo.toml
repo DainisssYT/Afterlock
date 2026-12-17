@@ -1,0 +1,20 @@
+[package]
+name = "afterlock"
+version = "0.1.0"
+description = "A local Deadlock replay coach"
+authors = ["Afterlock contributors"]
+edition = "2024"
+rust-version = "1.88"
+
+[lib]
+name = "afterlock_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+# Exact pin: Boon 0.20.0 supports current Deadlock demos and the post-2026-09-29 format.
+boon-deadlock = "=0.20.0"
