@@ -656,6 +656,57 @@ fn inspect_replay_file(
             }
         }
 
+        if tick >= next_map_object_sample_tick {
+            let mut objects = Vec::<MapObjectSample>::new();
+            for (_, entity) in context.entities().iter() {
+                if !entity.active {
+                    continue;
+                }
+                let class_name = entity.class_name.as_ref();
+                let Some(kind) = map_object_kind(class_name) else {
+                    continue;
+                };
+                let keys = map_object_keys.entry(class_name.to_string()).or_insert_with(|| {
+                    context.serializers().get(class_name)
+                        .map(MapObjectKeys::resolve)
+                        .unwrap_or_default()
+                });
+                if !has_fields(entity, &keys.cell) || !has_fields(entity, &keys.offset) {
+                    continue;
+                }
+                let [x, y, z] = boon::world_position(entity, keys.cell, keys.offset);
+                if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                    continue;
+                }
+                let health = optional_i64(entity, keys.health);
+                let max_health = optional_i64(entity, keys.max_health);
+                if !map_object_is_alive(kind, optional_i64(entity, keys.life_state), health, max_health) {
+                    continue;
+                }
+                objects.push(MapObjectSample {
+                    entity_index: entity.index,
+                    entity_serial: entity.serial,
+                    kind,
+                    team_num: optional_i64(entity, keys.team),
+                    x,
+                    y,
+                    z,
+                    health,
+                    max_health,
+                });
+            }
+            objects.sort_by_key(|object| (object.kind, object.entity_index, object.entity_serial));
+            map_object_snapshots.push(MapObjectSnapshot {
+                tick,
+                time_seconds: f64::from(tick) * tick_interval_seconds,
+                objects,
+            });
+            while next_map_object_sample_tick <= tick {
+                next_map_object_sample_tick = next_map_object_sample_tick
+                    .saturating_add(map_object_sample_interval.max(1));
+            }
+        }
+
         if snapshots_scanned % 900 == 0 {
             let _ = app.emit(
                 "replay-progress",
