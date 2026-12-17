@@ -39,6 +39,7 @@ interface PlayerSample {
   hero_id: number | null;
   x: number | null;
   y: number | null;
+  z: number | null;
   health: number | null;
   max_health: number | null;
   life_state: number | null;
