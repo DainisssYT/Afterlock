@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { advanceReplayTime, findSnapshotIndexAtOrBefore, interpolatePlayerPositions } from "../src/replay-playback.js";
+import { advanceReplayTime, findSnapshotIndexAtOrBefore, interpolateMapObjects, interpolatePlayerPositions } from "../src/replay-playback.js";
 
 const snapshots = [0, 1, 2, 4, 7].map(time_seconds => ({ time_seconds }));
 
@@ -81,6 +81,54 @@ test("missing height remains unknown instead of being treated as ground level", 
   assert.deepEqual(interpolatePlayerPositions(samples, 0.5), [
     { slot: 4, x: 50, y: 25, z: null },
   ]);
+});
+
+test("live map objects interpolate smoothly between 5 Hz samples", () => {
+  const snapshots = [
+    {
+      time_seconds: 0,
+      objects: [{
+        entity_index: 42, entity_serial: 3, kind: "trooper",
+        x: 0, y: 10, z: 20, team_num: 2, health: 100, max_health: 100,
+      }],
+    },
+    {
+      time_seconds: 0.2,
+      objects: [{
+        entity_index: 42, entity_serial: 3, kind: "trooper",
+        x: 20, y: 30, z: 40, team_num: 2, health: 80, max_health: 100,
+      }],
+    },
+  ];
+  assert.deepEqual(interpolateMapObjects(snapshots, 0.1), [{
+    entity_index: 42, entity_serial: 3, kind: "trooper",
+    x: 10, y: 20, z: 30, team_num: 2, health: 90, max_health: 100,
+  }]);
+});
+
+test("map object identity includes entity serial so recycled indexes do not interpolate", () => {
+  const snapshots = [
+    {
+      time_seconds: 0,
+      objects: [{ entity_index: 12, entity_serial: 1, kind: "urn", x: 10, y: 20, z: 0, team_num: null }],
+    },
+    {
+      time_seconds: 1,
+      objects: [{ entity_index: 12, entity_serial: 2, kind: "urn", x: 200, y: 300, z: 0, team_num: null }],
+    },
+  ];
+  assert.deepEqual(interpolateMapObjects(snapshots, 0.5), snapshots[0].objects);
+  assert.deepEqual(interpolateMapObjects(snapshots, 1), snapshots[1].objects);
+  assert.deepEqual(interpolateMapObjects([], 0), []);
+});
+
+test("map entities missing from the next sample are held only until the next sample time", () => {
+  const snapshots = [
+    { time_seconds: 0, objects: [{ entity_index: 5, entity_serial: 1, kind: "trooper", x: 5, y: 6, z: 0 }] },
+    { time_seconds: 0.2, objects: [] },
+  ];
+  assert.equal(interpolateMapObjects(snapshots, 0.199).length, 1);
+  assert.deepEqual(interpolateMapObjects(snapshots, 0.2), []);
 });
 
 test("playback speed scales replay seconds independently of display frames", () => {
