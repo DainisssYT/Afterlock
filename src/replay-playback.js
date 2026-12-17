@@ -52,6 +52,37 @@ export function interpolatePlayerPositions(snapshots, timeSeconds) {
   });
 }
 
+export function interpolateMapObjects(snapshots, timeSeconds) {
+  const index = findSnapshotIndexAtOrBefore(snapshots, timeSeconds);
+  if (index < 0) return [];
+
+  const current = snapshots[index];
+  const next = snapshots[index + 1];
+  if (!next || next.time_seconds <= current.time_seconds || timeSeconds <= current.time_seconds) {
+    return current.objects;
+  }
+
+  const progress = Math.max(0, Math.min(1,
+    (timeSeconds - current.time_seconds) / (next.time_seconds - current.time_seconds),
+  ));
+  const nextByIdentity = new Map(
+    next.objects.map(object => [object.entity_index + ":" + object.entity_serial, object]),
+  );
+  return current.objects.map(object => {
+    const later = nextByIdentity.get(object.entity_index + ":" + object.entity_serial);
+    if (!later) return object;
+    return {
+      ...object,
+      x: object.x + (later.x - object.x) * progress,
+      y: object.y + (later.y - object.y) * progress,
+      z: object.z + (later.z - object.z) * progress,
+      team_num: later.team_num ?? object.team_num,
+      health: later.health ?? object.health,
+      max_health: later.max_health ?? object.max_health,
+    };
+  });
+}
+
 export function advanceReplayTime(currentTime, elapsedWallSeconds, speed, endTime) {
   if (![currentTime, elapsedWallSeconds, speed, endTime].every(Number.isFinite) ||
       elapsedWallSeconds < 0 || speed <= 0 || endTime < 0) {
