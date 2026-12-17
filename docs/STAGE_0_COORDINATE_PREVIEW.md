@@ -1,6 +1,6 @@
 # Stage 0 — player coordinate preview
 
-The desktop app has a provisional 2D view driven by the one-second anonymous player snapshots from the replay parser.
+The desktop app has a provisional 2D view driven by anonymous player snapshots sampled approximately once per second from the replay parser. Playback therefore follows the sampled positions, not every original demo tick.
 
 ## What the view does
 
