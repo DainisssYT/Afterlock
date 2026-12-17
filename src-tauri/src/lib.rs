@@ -30,9 +30,10 @@ fn detect_replay_compression(magic: &[u8]) -> ReplayCompression {
     }
 }
 
-fn copy_decompressed_limited<R: Read, W: Write>(
+fn copy_decompressed_with_limit<R: Read, W: Write>(
     mut reader: R,
     writer: &mut W,
+    max_bytes: u64,
 ) -> Result<(), String> {
     let mut buffer = [0_u8; 64 * 1024];
     let mut total_bytes = 0_u64;
@@ -46,10 +47,10 @@ fn copy_decompressed_limited<R: Read, W: Write>(
         }
 
         total_bytes = total_bytes.saturating_add(bytes_read as u64);
-        if total_bytes > MAX_DECOMPRESSED_REPLAY_BYTES {
-            return Err(
-                "The decompressed replay exceeds Afterlock's 2 GiB safety limit.".to_string(),
-            );
+        if total_bytes > max_bytes {
+            return Err(format!(
+                "The decompressed replay exceeds Afterlock's {max_bytes} byte safety limit."
+            ));
         }
 
         writer
@@ -61,6 +62,13 @@ fn copy_decompressed_limited<R: Read, W: Write>(
         .flush()
         .map_err(|error| format!("Could not finish writing decompressed replay: {error}"))?;
     Ok(())
+}
+
+fn copy_decompressed_limited<R: Read, W: Write>(
+    reader: R,
+    writer: &mut W,
+) -> Result<(), String> {
+    copy_decompressed_with_limit(reader, writer, MAX_DECOMPRESSED_REPLAY_BYTES)
 }
 
 fn decompress_replay<R: Read, W: Write>(
@@ -577,6 +585,12 @@ mod tests {
             detect_replay_compression(b"PBDEMS2\0"),
             ReplayCompression::Uncompressed
         );
+        assert_eq!(
+            detect_replay_compression(&[0x28, 0xB5, 0x2F]),
+            ReplayCompression::Uncompressed
+        );
+        assert_eq!(detect_replay_compression(b"BZ"), ReplayCompression::Uncompressed);
+        assert_eq!(detect_replay_compression(&[]), ReplayCompression::Uncompressed);
     }
 
     #[test]
@@ -603,11 +617,85 @@ mod tests {
     }
 
     #[test]
+    fn decompression_rejects_output_over_the_configured_limit() {
+        let input = b"12345";
+        let mut output = Vec::new();
+
+        let error = copy_decompressed_with_limit(&input[..], &mut output, 4).unwrap_err();
+        assert!(error.contains("4 byte safety limit"));
+    }
+
+    #[test]
+    fn decompression_accepts_output_exactly_at_the_limit() {
+        let input = b"1234";
+        let mut output = Vec::new();
+
+        copy_decompressed_with_limit(&input[..], &mut output, 4).unwrap();
+        assert_eq!(output, input);
+    }
+
+    #[test]
+    fn empty_decompression_stream_is_valid_and_empty() {
+        let mut output = Vec::new();
+        copy_decompressed_with_limit(&[][..], &mut output, 0).unwrap();
+        assert!(output.is_empty());
+    }
+
+    #[test]
+    fn decompressor_rejects_uncompressed_input() {
+        let mut output = Vec::new();
+        let error = decompress_replay(
+            &b"PBDEMS2\0"[..],
+            ReplayCompression::Uncompressed,
+            &mut output,
+        ).unwrap_err();
+        assert!(error.contains("not compressed"));
+        assert!(output.is_empty());
+    }
+
+    #[test]
+    fn decompressor_rejects_malformed_compressed_streams() {
+        let mut output = Vec::new();
+        assert!(decompress_replay(
+            &b"not a zstandard stream"[..],
+            ReplayCompression::Zstandard,
+            &mut output,
+        ).is_err());
+        assert!(decompress_replay(
+            &b"not a bzip2 stream"[..],
+            ReplayCompression::Bzip2,
+            &mut output,
+        ).is_err());
+    }
+
+    #[test]
     fn player_sample_interval_tracks_demo_tick_rate() {
         assert_eq!(sample_interval_ticks(1.0 / 64.0), 64);
         assert_eq!(sample_interval_ticks(1.0 / 30.0), 30);
+        assert_eq!(sample_interval_ticks(1.0 / 60.5), 61);
+        assert_eq!(sample_interval_ticks(2.0), 1);
         assert_eq!(sample_interval_ticks(0.0), 64);
+        assert_eq!(sample_interval_ticks(-0.1), 64);
         assert_eq!(sample_interval_ticks(f64::NAN), 64);
+        assert_eq!(sample_interval_ticks(f64::INFINITY), 64);
+    }
+
+    #[test]
+    fn relevant_class_filter_includes_core_map_entities_without_matching_everything() {
+        for class_name in [
+            "CCitadelPlayerPawn",
+            "C_NPC_Trooper",
+            "C_Citadel_Neutral_Camp",
+            "CCitadelGameRules",
+            "CCitadelBreakableProp",
+            "CCitadelHealingPickup",
+        ] {
+            assert!(is_relevant_class(class_name), "expected {class_name} to be included");
+        }
+
+        for class_name in ["CWorld", "CEnvLight", "CStaticProp"] {
+            assert!(!is_relevant_class(class_name), "expected {class_name} to be excluded");
+        }
     }
 }
 

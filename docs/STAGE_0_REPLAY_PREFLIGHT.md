@@ -4,6 +4,9 @@
 
 ## What is implemented
 
+- A dependency-free frontend regression suite uses Node's built-in test runner. It tests the production map projection/aspect-fit helpers, trusted map image URL rules, stale map-request generation guard, and replay snapshot timeline selection.
+- Rust unit tests exercise compression signatures, raw/Zstandard/BZip2 decompression, decompressed-size boundaries, malformed/unsupported streams, sample interval rounding/fallback, and the entity-class filter.
+
 - A top-down Deadlock game-map view, loaded from the community Deadlock API's current map image layers. The map image is not bundled into the repository. Anonymous player samples are projected using the map service's game-derived radius and the Deadlock world-to-minimap transform: left = (X + R) / (2R), top = (R - Y) / (2R). The app displays the asset version separately from the replay build number.
 
 - Tauri v2 desktop shell with a TypeScript/Vite frontend.
@@ -22,7 +25,7 @@
 - Zstandard and BZip2 signature detection independent of extension, with streaming decompression into a temporary local file. A 2 GiB decompressed-size limit protects local disk space.
 - Privacy-aware output: the report contains no player names, Steam IDs, or raw event values. Boon decodes event payloads locally for schema inspection, but only event/key names and aggregate counts are copied into the report; decoded payload values are discarded. Player samples use anonymous numeric slots. Nothing is uploaded.
 - Windows .ico and Linux/other .png Tauri app icons.
-- Frontend typecheck/build plus Windows/Linux Rust compile and unit-test checks in GitHub Actions.
+- Frontend regression tests, frontend typecheck/build, and Windows/Linux Rust compile and unit-test checks in GitHub Actions.
 
 ## Supplied replay findings
 
