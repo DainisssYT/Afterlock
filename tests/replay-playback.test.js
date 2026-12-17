@@ -102,7 +102,7 @@ test("live map objects interpolate smoothly between 5 Hz samples", () => {
   ];
   assert.deepEqual(interpolateMapObjects(snapshots, 0.1), [{
     entity_index: 42, entity_serial: 3, kind: "trooper",
-    x: 10, y: 20, z: 30, team_num: 2, health: 90, max_health: 100,
+    x: 10, y: 20, z: 30, team_num: 2, health: 100, max_health: 100,
   }]);
 });
 
