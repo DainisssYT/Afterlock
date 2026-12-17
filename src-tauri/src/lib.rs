@@ -2,7 +2,8 @@ use boon::{FieldValue, Parser};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom, Write};
+use tempfile::NamedTempFile;
 use std::path::Path;
 use std::time::Instant;
 use tauri::Emitter;
@@ -10,6 +11,78 @@ use tauri::Emitter;
 const FIELD_SAMPLE_INTERVAL: u64 = 256;
 const PLAYER_PAWN_CLASS: &str = "CCitadelPlayerPawn";
 const PLAYER_CONTROLLER_CLASS: &str = "CCitadelPlayerController";
+const MAX_DECOMPRESSED_REPLAY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplayCompression {
+    Uncompressed,
+    Zstandard,
+    Bzip2,
+}
+
+fn detect_replay_compression(magic: &[u8]) -> ReplayCompression {
+    if magic.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
+        ReplayCompression::Zstandard
+    } else if magic.starts_with(b"BZh") {
+        ReplayCompression::Bzip2
+    } else {
+        ReplayCompression::Uncompressed
+    }
+}
+
+fn copy_decompressed_limited<R: Read, W: Write>(
+    mut reader: R,
+    writer: &mut W,
+) -> Result<(), String> {
+    let mut buffer = [0_u8; 64 * 1024];
+    let mut total_bytes = 0_u64;
+
+    loop {
+        let bytes_read = reader
+            .read(&mut buffer)
+            .map_err(|error| format!("Could not decompress replay: {error}"))?;
+        if bytes_read == 0 {
+            break;
+        }
+
+        total_bytes = total_bytes.saturating_add(bytes_read as u64);
+        if total_bytes > MAX_DECOMPRESSED_REPLAY_BYTES {
+            return Err(
+                "The decompressed replay exceeds Afterlock's 2 GiB safety limit.".to_string(),
+            );
+        }
+
+        writer
+            .write_all(&buffer[..bytes_read])
+            .map_err(|error| format!("Could not write decompressed replay: {error}"))?;
+    }
+
+    writer
+        .flush()
+        .map_err(|error| format!("Could not finish writing decompressed replay: {error}"))?;
+    Ok(())
+}
+
+fn decompress_replay<R: Read, W: Write>(
+    reader: R,
+    compression: ReplayCompression,
+    writer: &mut W,
+) -> Result<(), String> {
+    match compression {
+        ReplayCompression::Uncompressed => {
+            Err("The replay is not compressed.".to_string())
+        }
+        ReplayCompression::Zstandard => {
+            let decoder = zstd::stream::read::Decoder::new(reader)
+                .map_err(|error| format!("Could not open Zstandard replay stream: {error}"))?;
+            copy_decompressed_limited(decoder, writer)
+        }
+        ReplayCompression::Bzip2 => {
+            let decoder = bzip2::read::BzDecoder::new(reader);
+            copy_decompressed_limited(decoder, writer)
+        }
+    }
+}
 
 #[derive(Debug, Serialize)]
 struct CountRow { name: String, count: usize }
@@ -153,30 +226,33 @@ fn inspect_replay_file(
         .unwrap_or("replay")
         .to_string();
 
-    // Detect compression by signature rather than extension. Valve replays may use .bz2
-    // even when the bytes are Zstandard-compressed.
+    // Detect compression from the file signature, not its extension. Valve replay URLs
+    // may end in .dem.bz2 even when the payload is Zstandard-compressed.
     let mut file = File::open(replay_path)
         .map_err(|error| format!("Could not open replay: {error}"))?;
     let mut magic = [0_u8; 4];
     let bytes_read = file
         .read(&mut magic)
         .map_err(|error| format!("Could not read replay header: {error}"))?;
+    let compression = detect_replay_compression(&magic[..bytes_read]);
 
-    if bytes_read == 4 && magic == [0x28, 0xB5, 0x2F, 0xFD] {
-        return Err(
-            "This replay is Zstandard-compressed. Its content signature was detected correctly,              but decompression is not wired into this proof of concept yet. Use an uncompressed              .dem file for this initial test.".to_string(),
-        );
-    }
-
-    if bytes_read >= 3 && &magic[..3] == b"BZh" {
-        return Err(
-            "This file has a BZip2 signature, not a raw .dem header or the expected Zstandard              signature. The replay's compression format needs to be checked before parsing."
-                .to_string(),
-        );
-    }
-
-    let parser = Parser::from_file(replay_path)
-        .map_err(|error| format!("Boon could not open this replay: {error}"))?;
+    // Parser::from_file memory-maps its input. Keep the temporary decompressed file
+    // alive until after parser is dropped (this declaration intentionally comes first).
+    let mut decompressed_temp_guard: Option<NamedTempFile> = None;
+    let parser = if compression == ReplayCompression::Uncompressed {
+        Parser::from_file(replay_path)
+            .map_err(|error| format!("Boon could not open this replay: {error}"))?
+    } else {
+        file.seek(SeekFrom::Start(0))
+            .map_err(|error| format!("Could not rewind compressed replay: {error}"))?;
+        let mut temp = NamedTempFile::new()
+            .map_err(|error| format!("Could not create a temporary replay file: {error}"))?;
+        decompress_replay(file, compression, temp.as_file_mut())?;
+        let parser = Parser::from_file(temp.path())
+            .map_err(|error| format!("Boon could not open the decompressed replay: {error}"))?;
+        decompressed_temp_guard = Some(temp);
+        parser
+    };
     parser
         .verify()
         .map_err(|error| format!("This does not look like a valid Deadlock demo: {error}"))?;
@@ -484,6 +560,42 @@ fn inspect_replay_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_compression_is_detected_from_magic_bytes() {
+        assert_eq!(
+            detect_replay_compression(&[0x28, 0xB5, 0x2F, 0xFD]),
+            ReplayCompression::Zstandard
+        );
+        assert_eq!(detect_replay_compression(b"BZh9"), ReplayCompression::Bzip2);
+        assert_eq!(
+            detect_replay_compression(b"PBDEMS2\0"),
+            ReplayCompression::Uncompressed
+        );
+    }
+
+    #[test]
+    fn zstandard_replay_stream_decompresses() {
+        let original = b"PBDEMS2 test payload";
+        let compressed = zstd::stream::encode_all(&original[..], 0).unwrap();
+        let mut decoded = Vec::new();
+
+        decompress_replay(&compressed[..], ReplayCompression::Zstandard, &mut decoded).unwrap();
+        assert_eq!(decoded, original);
+    }
+
+    #[test]
+    fn bzip2_replay_stream_decompresses() {
+        let original = b"PBDEMS2 test payload";
+        let mut encoder =
+            bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::default());
+        encoder.write_all(original).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let mut decoded = Vec::new();
+
+        decompress_replay(&compressed[..], ReplayCompression::Bzip2, &mut decoded).unwrap();
+        assert_eq!(decoded, original);
+    }
 
     #[test]
     fn player_sample_interval_tracks_demo_tick_rate() {
