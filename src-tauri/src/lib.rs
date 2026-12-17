@@ -587,6 +587,9 @@ fn inspect_replay_file(
                     continue;
                 }
 
+                let pawn_handle = controller.get_handle(controller_hero_pawn_key)
+                    .or_else(|| controller.get_handle(controller_pawn_key));
+                let carrying_urn = pawn_handle.is_some_and(|handle| carrier_pawns.contains(&handle));
                 let pawn = controller
                     .get_handle(controller_hero_pawn_key)
                     .and_then(|handle| context.entities().get_by_handle(handle))
@@ -634,6 +637,7 @@ fn inspect_replay_file(
                     life_state: pawn.and_then(|p| optional_i64(p, pawn_life_state_key)),
                     current_souls: pawn.and_then(|p| optional_i64(p, pawn_current_souls_key)),
                     spent_souls: pawn.and_then(|p| optional_i64(p, pawn_spent_souls_key)),
+                    carrying_urn,
                 });
             }
 
