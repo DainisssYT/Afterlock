@@ -14,7 +14,10 @@
           <span class="brand-mark">A</span>
           <span class="brand-copy">
             <strong>AFTERLOCK</strong>
-            <small>DEADLOCK REPLAY COACH</small>
+            <span class="brand-meta">
+              <small>DEADLOCK REPLAY COACH</small>
+              <span class="app-version" id="app-version" title="Installed Afterlock version">VERSION…</span>
+            </span>
           </span>
         </a>
         <div class="topbar-context">
@@ -46,11 +49,35 @@
           <section class="map-shell" id="drop-target" aria-label="Replay drop area">
             <div class="map-grid" aria-hidden="true"></div>
             <div class="map-watermark" aria-hidden="true">AFTERLOCK</div>
+            <div class="player-map-art" id="player-map-art" hidden aria-hidden="true">
+              <img id="player-map-base" alt="" draggable="false" />
+              <img id="player-map-tunnels" alt="" draggable="false" />
+              <img id="player-map-rat-tunnels" alt="" draggable="false" />
+            </div>
+            <canvas id="player-map-canvas" class="player-map-canvas" hidden aria-label="Deadlock top-down map with sampled replay player positions"></canvas>
+            <div class="map-load-message" id="map-load-message" role="status" aria-live="polite" hidden>
+              <p id="map-load-text">Loading the Deadlock game map…</p>
+              <button class="button button-subtle" id="map-retry" type="button" hidden>Retry map loading</button>
+            </div>
+            <div class="player-map-overlay" id="player-map-overlay" hidden>
+              <div class="player-map-heading">
+                <div>
+                  <p class="eyebrow">DEADLOCK · TOP-DOWN MAP</p>
+                  <strong id="map-replay-id">REPLAY MAP</strong>
+                </div>
+                <span class="map-preview-badge" id="map-preview-badge">LOADING GAME MAP</span>
+                <span class="map-position-count" id="map-position-count">No player coordinates</span>
+              </div>
+              <div class="player-map-footer">
+                <div class="player-map-legend" id="player-map-legend" aria-label="Player marker legend"></div>
+                <p id="map-source-text">Map artwork is loaded from Deadlock game-file assets. Player positions use the game's world-to-minimap coordinate transform.</p>
+              </div>
+            </div>
             <div class="drop-state" id="drop-state">
               <div class="drop-icon-wrap"><img id="route-icon" alt="" /></div>
               <p class="eyebrow">LOCAL REPLAY ANALYSIS</p>
               <h2>Drop a Deadlock replay here</h2>
-              <p class="drop-copy">Drop an uncompressed <code>.dem</code> or a compressed Valve replay download such as <code>.dem.bz2</code>. Afterlock detects the content format and decompresses locally before inspection.</p>
+              <p class="drop-copy">Drop a raw <code>.dem</code> replay or a compressed Valve replay download such as <code>.dem.bz2</code>. Afterlock detects the content format and decompresses locally before inspection.</p>
               <div class="drop-formats"><span>.dem</span><span>.dem.bz2</span><span>.zst</span><span>No upload</span></div>
               <p class="drop-footnote">The replay stays on this computer. The report uses anonymous slots and numeric samples; it contains no player names or Steam IDs, and nothing is uploaded.</p>
             </div>
@@ -143,8 +170,17 @@
                 <span class="count-pill" id="player-snapshot-count">0</span>
               </div>
               <div class="snapshot-controls">
+                <button class="button button-primary playback-button" id="player-play-toggle" type="button" disabled>▶ Play</button>
                 <span id="player-snapshot-time">No player samples</span>
                 <input id="player-snapshot-slider" type="range" min="0" max="0" value="0" disabled aria-label="Choose replay snapshot" />
+                <label class="playback-speed-label" for="player-playback-speed">Speed
+                  <select id="player-playback-speed" disabled>
+                    <option value="0.5">0.5×</option>
+                    <option value="1" selected>1×</option>
+                    <option value="2">2×</option>
+                    <option value="4">4×</option>
+                  </select>
+                </label>
                 <span id="player-snapshot-tick">—</span>
               </div>
               <div class="table-wrap snapshot-table-wrap">
@@ -199,10 +235,10 @@
       <footer class="bottom-bar">
         <div class="timeline-left">
           <span class="timeline-label">REPLAY TIMELINE</span>
-          <span class="timeline-muted">Disabled until player snapshots and their coordinate system are validated.</span>
+          <span class="timeline-muted">Scrub or play the sampled player positions above.</span>
         </div>
         <div class="timeline-track" aria-hidden="true"><span class="timeline-track-fill"></span></div>
-        <span class="timeline-time">00:00 <span>/</span> 00:00</span>
+        <span class="timeline-time" id="replay-timeline-time">00:00 / 00:00</span>
       </footer>
 
       <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -212,8 +248,8 @@
         <p class="eyebrow">STAGE 0 · LOCAL TEST</p>
         <h2>How to load a replay</h2>
         <p>Drag a Deadlock replay file from Windows Explorer or your Linux file manager and drop it anywhere inside the Afterlock window.</p>
-        <p>This build accepts uncompressed <code>.dem</code> files, Zstandard-compressed files, and BZip2-compressed files such as older <code>.dem.bz2</code> downloads. It detects compression from the file contents, not the extension, and decompresses to a temporary local file. The original replay is not modified or uploaded. Decompressed files larger than 2 GiB are rejected.</p>
-        <p class="dialog-note">The native Open-file picker is still deferred; use drag-and-drop for now. Compressed replays are decompressed locally and are never uploaded.</p>
+        <p>This build accepts raw <code>.dem</code> files, Zstandard-compressed files, and BZip2-compressed files such as <code>.dem.bz2</code> downloads. It detects compression from the contents and decompresses locally to a temporary file (2 GiB maximum).</p>
+        <p class="dialog-note">After parsing, Afterlock loads current top-down Deadlock map image layers and places anonymous player snapshots using the game minimap's world-coordinate transform. Map artwork is fetched from the Deadlock API; replay files and player samples are never uploaded.</p>
         <button class="button button-primary dialog-done" type="button" id="close-help">Got it</button>
       </dialog>
     </div>

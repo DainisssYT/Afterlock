@@ -4,6 +4,8 @@
 
 ## What is implemented
 
+- A top-down Deadlock game-map view, loaded from the community Deadlock API's current map image layers. The map image is not bundled into the repository. Anonymous player samples are projected using the map service's game-derived radius and the Deadlock world-to-minimap transform: left = (X + R) / (2R), top = (R - Y) / (2R). The app displays the asset version separately from the replay build number.
+
 - Tauri v2 desktop shell with a TypeScript/Vite frontend.
 - Native Tauri file-drop handling.
 - Boon Rust parser pinned to boon-deadlock 0.20.0.
@@ -118,6 +120,6 @@ The Steam Subscriber Agreement currently contains two relevant provisions:
 
 Official source: [Steam Subscriber Agreement](https://store.steampowered.com/subscriber_agreement/), especially sections 2.C, 2.D, 2.F and 2.G.
 
-**Asset decision for Afterlock:** do not bundle or redistribute raw extracted Deadlock textures, models, icons, VPK contents, or map files as though they were freely licensed assets. The safe first implementation is a project-authored vector map illustration, with original UI assets and independently authored labels/markers. If map artwork incorporates Valve-derived map geometry or other game content, treat it as Valve-related fan art, do not label it MIT or CC0, keep the project non-commercial under the current fan-art permission, and obtain written permission before any commercial/monetized use. The screenshot supplied by the user is a visual reference, not a transfer of copyright in the underlying game map.
+**Asset decision for Afterlock:** the current Stage 0 preview requests the actual top-down map image layers from the community Deadlock API at runtime; it does not bundle extracted images in the repository or installer. This still displays Valve-derived game artwork, so the API provider's terms and Valve's fan-art rules must be reviewed before public distribution. Do not describe the images or map geometry as MIT/CC0 or as Afterlock-owned. If the required rights are unclear, replace the runtime map art with an independently authored vector map or obtain written permission; obtain written permission before any commercial/monetized use. The screenshot supplied by the user is a visual reference, not a transfer of copyright in the underlying game map.
 
 This policy summary is not legal advice. Before releasing an installer with Valve-derived map art, re-check the live agreement and any Deadlock-specific subscription terms.

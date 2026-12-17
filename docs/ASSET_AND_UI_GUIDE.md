@@ -97,8 +97,11 @@ The included SVG is a composition reference:
 
 Use the project's existing palette from the plan: background `#0E1116`, panels `#171C24`, text `#E8EDF2`, blue accent `#0F73BF`; reserve red for mistakes. Use a restrained stroke weight and avoid noisy textures so the data remains readable.
 
-## 7. Items still requiring Stage 0 validation
+## 7. Current Stage 0 visual prototype and remaining validation
 
+The current player-position preview is deliberately a raw X/Y coordinate plane fitted to the replay's sampled player positions. It is useful for checking that positions change with the selected replay timestamp and that trails follow the extracted samples. It is **not** Deadlock's actual minimap, does not validate the world-to-map transform, and must not be used to approve the final map geometry. The sample streets in the SVG mockup remain decorative placeholders.
+
+The development plan says to parse one real replay and verify positions, health, souls, camps, crates, snacks, objectives, and map image rights before implementing the final map. In particular:
 The development plan says to parse one real replay and verify positions, health, souls, camps, crates, snacks, objectives, and map image rights before implementing the full UI. In particular:
 - Determine the actual coordinate system and map version transform before designing the final SVG/canvas map.
 - Verify whether neutral-camp, crate, snack, objective, troop, Soul Urn, and buff-statue positions/states are present in replay data. Do not invent missing fields.
