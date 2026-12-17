@@ -615,7 +615,6 @@ function drawMapSymbol(
 
 function drawMapObjects(
   context: CanvasRenderingContext2D,
-  viewport: { x: number; y: number; width: number; height: number },
   project: (x: number, y: number) => { x: number; y: number } | null,
   timeSeconds: number,
 ): number {
@@ -753,6 +752,7 @@ async function loadDeadlockMapAssets(): Promise<void> {
     }
 
     const images = data.images;
+    currentStaticMapMarkers = collectStaticMapMarkers(data.entities);
     const baseUrl = getTrustedMapImageUrl(images?.mid) ?? getTrustedMapImageUrl(images?.minimap);
     if (!baseUrl) throw new Error("The map service did not provide a trusted top-down map layer.");
 
@@ -932,7 +932,6 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
   const visiblePlayers = snapshot
     ? displayedPlayers.filter((player) => hasWorldPosition(player) && project(player.x as number, player.y as number) !== null)
     : [];
-  mapPositionCount.textContent = visiblePlayers.length + " / 12 positions";
 
   context.save();
   context.beginPath();
@@ -947,6 +946,10 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
     viewport,
   );
   if (trailCanvas) context.drawImage(trailCanvas, 0, 0, rect.width, rect.height);
+
+  const visibleMapObjectCount = drawMapObjects(context, project, timeSeconds);
+  mapPositionCount.textContent = visiblePlayers.length + " / 12 players · " +
+    visibleMapObjectCount.toLocaleString() + " objects";
 
   const currentPlayers = snapshot
     ? displayedPlayers.filter((player) =>
@@ -963,6 +966,23 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
     const shape = teamShape(player.team_num);
     context.save();
     context.translate(point.x, point.y);
+    if (player.carrying_urn) {
+      context.save();
+      context.strokeStyle = "#ffda65";
+      context.lineWidth = 2.2;
+      context.shadowColor = "#ffda65";
+      context.shadowBlur = 10;
+      context.beginPath();
+      context.arc(0, 0, 12.5, 0, Math.PI * 2);
+      context.stroke();
+      context.shadowBlur = 0;
+      context.fillStyle = "#ffda65";
+      context.font = "900 8px Inter, sans-serif";
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.fillText("U", 0, -16);
+      context.restore();
+    }
     context.shadowColor = colour;
     context.shadowBlur = 12;
     context.fillStyle = colour;
@@ -1215,6 +1235,7 @@ function renderReport(report: ReplayPreflightReport): void {
   );
 
   currentPlayerSnapshots = report.player_snapshots;
+  currentMapObjectSnapshots = Array.isArray(report.map_object_snapshots) ? report.map_object_snapshots : [];
   invalidatePlayerTrailCache();
   replayTickIntervalSeconds = Number.isFinite(report.tick_interval_seconds) && report.tick_interval_seconds > 0
     ? report.tick_interval_seconds
@@ -1261,7 +1282,7 @@ function renderReport(report: ReplayPreflightReport): void {
 
   byId<HTMLParagraphElement>("report-note").textContent =
     report.notes + " Entity fields are sampled every " + report.field_sample_interval +
-      " parser ticks. Player positions are sampled at approximately 10 Hz using the demo tick interval. " +
+      " parser ticks. Player positions are sampled at approximately 10 Hz; map entities at approximately 5 Hz. " +
       "This is a diagnostic inspector, not the final Stage 1 data record.";
   byId<HTMLSpanElement>("result-status").textContent = "SCAN COMPLETE";
 }
@@ -1295,6 +1316,8 @@ function clearReplay(): void {
 
   stopPlayback();
   currentPlayerSnapshots = [];
+  currentMapObjectSnapshots = [];
+  currentStaticMapMarkers = [];
   currentSnapshotIndex = 0;
   invalidatePlayerTrailCache();
   mapLoadGeneration += 1;
@@ -1331,6 +1354,16 @@ function clearReplay(): void {
     metadataState.className = "state state-waiting";
   }
 }
+
+document.querySelectorAll<HTMLInputElement>("[data-map-layer]").forEach((input) => {
+  const key = input.dataset.mapLayer as keyof typeof mapLayerVisibility | undefined;
+  if (!key || !(key in mapLayerVisibility)) return;
+  input.checked = mapLayerVisibility[key];
+  input.addEventListener("change", () => {
+    mapLayerVisibility[key] = input.checked;
+    renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
+  });
+});
 
 playerSnapshotSlider.addEventListener("input", () => {
   stopPlayback();
