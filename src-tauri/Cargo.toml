@@ -18,3 +18,6 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 # Exact pin: Boon 0.20.0 supports current Deadlock demos and the post-2026-09-29 format.
 boon-deadlock = "=0.20.0"
+bzip2 = "0.5.2"
+tempfile = "3.23"
+zstd = "0.13"
