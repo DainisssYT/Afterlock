@@ -107,3 +107,17 @@ This is not a Stage 0 completion claim.
 Manual decoding of the replay's flattened serializer metadata found candidate fields for player health/max health/team/life state, controller-to-pawn and hero handles, hero ID, player gold/net worth, trooper/boss health, crate health/loot type, Soul Bag reward, and game-rules neutral-camp timer origins. The player pawn's body/skeleton serializer also defines cell coordinates and in-cell coordinate components. See [Stage 0 replay findings](STAGE_0_REPLAY_FINDINGS.md) for the complete class-by-class inventory.
 
 **These are schema definitions, not verified live field values.** The app's sampled report must show them on active entities, and ten timestamped values must be compared with the game before any of these fields are marked supported.
+
+
+## Map artwork rights — Valve content
+
+The Steam Subscriber Agreement currently contains two relevant provisions:
+
+- Section 2.D allows fan art that incorporates Valve game content to be used, reproduced, published, displayed and distributed, but **solely on a non-commercial basis**.
+- Sections 2.C and 2.G cover Valve Developer Tools and general restrictions on reproducing, distributing, modifying or creating derivative works from Content and Services, subject to the Agreement's exceptions or Valve's prior written consent.
+
+Official source: [Steam Subscriber Agreement](https://store.steampowered.com/subscriber_agreement/), especially sections 2.C, 2.D, 2.F and 2.G.
+
+**Asset decision for Afterlock:** do not bundle or redistribute raw extracted Deadlock textures, models, icons, VPK contents, or map files as though they were freely licensed assets. The safe first implementation is a project-authored vector map illustration, with original UI assets and independently authored labels/markers. If map artwork incorporates Valve-derived map geometry or other game content, treat it as Valve-related fan art, do not label it MIT or CC0, keep the project non-commercial under the current fan-art permission, and obtain written permission before any commercial/monetized use. The screenshot supplied by the user is a visual reference, not a transfer of copyright in the underlying game map.
+
+This policy summary is not legal advice. Before releasing an installer with Valve-derived map art, re-check the live agreement and any Deadlock-specific subscription terms.
