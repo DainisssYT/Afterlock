@@ -9,7 +9,7 @@ import infoIcon from "../assets/icons/tabler/info-circle.svg?url";
 import routeIcon from "../assets/icons/tabler/route.svg?url";
 import { fitImageContain, projectWorldPosition, worldToMapFraction } from "./map-geometry.js";
 import { buildMapEndpointUrl, getTrustedMapImageUrl, isCurrentMapLoad } from "./map-assets.js";
-import { findSnapshotIndexAtOrBefore } from "./replay-playback.js";
+import { advanceReplayTime, findSnapshotIndexAtOrBefore, interpolatePlayerPositions } from "./replay-playback.js";
 
 interface CountRow {
   name: string;
@@ -114,6 +114,7 @@ const playerMapTunnelsImage = byId<HTMLImageElement>("player-map-tunnels");
 const playerMapRatTunnelsImage = byId<HTMLImageElement>("player-map-rat-tunnels");
 const playerMapCanvas = byId<HTMLCanvasElement>("player-map-canvas");
 const playerMapOverlay = byId<HTMLDivElement>("player-map-overlay");
+const mapFullscreenButton = byId<HTMLButtonElement>("map-fullscreen");
 const mapLoadMessage = byId<HTMLDivElement>("map-load-message");
 const mapLoadText = byId<HTMLParagraphElement>("map-load-text");
 const mapRetryButton = byId<HTMLButtonElement>("map-retry");
@@ -172,6 +173,7 @@ let playbackFrameHandle: number | undefined;
 let lastPlaybackFrameMs: number | undefined;
 let playbackElapsedSeconds = 0;
 let playbackSpeed = 1;
+let replayTickIntervalSeconds = 1 / 64;
 let toastTimeout: number | undefined;
 
 function setStatus(message: string): void {
@@ -529,7 +531,7 @@ async function loadDeadlockMapAssets(): Promise<void> {
   return deadlockMapAssetsPromise;
 }
 
-function renderPlayerMap(index: number): void {
+function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[index]?.time_seconds ?? 0): void {
   if (!deadlockMapAssetsReady || playerMapCanvas.hidden) return;
   const rect = playerMapCanvas.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return;
@@ -548,12 +550,13 @@ function renderPlayerMap(index: number): void {
   const viewport = updateMapArtLayout(rect.width, rect.height);
   if (!viewport) return;
   const snapshot = currentPlayerSnapshots[index];
+  const displayedPlayers = interpolatePlayerPositions(currentPlayerSnapshots, timeSeconds);
 
   const project = (x: number, y: number): { x: number; y: number } | null =>
     projectWorldPosition(x, y, deadlockMapRadius, viewport);
 
   const visiblePlayers = snapshot
-    ? snapshot.players.filter((player) => hasWorldPosition(player) && project(player.x as number, player.y as number) !== null)
+    ? displayedPlayers.filter((player) => hasWorldPosition(player) && project(player.x as number, player.y as number) !== null)
     : [];
   mapPositionCount.textContent = visiblePlayers.length + " / 12 positions";
 
@@ -595,9 +598,11 @@ function renderPlayerMap(index: number): void {
     context.globalAlpha = 1;
   }
 
-  const currentPlayers = snapshot?.players.filter((player) =>
-    hasWorldPosition(player) && project(player.x as number, player.y as number) !== null,
-  ) ?? [];
+  const currentPlayers = snapshot
+    ? displayedPlayers.filter((player) =>
+        hasWorldPosition(player) && project(player.x as number, player.y as number) !== null,
+      )
+    : [];
   const teamShape = (teamNumber: number | null): number =>
     teamNumber === null ? -1 : mapTeamOrder.indexOf(teamNumber);
 
@@ -643,16 +648,34 @@ function renderPlayerMap(index: number): void {
 }
 
 
-function updateReplayTimeline(index: number): void {
+function updateReplayTimeline(currentTime: number): void {
   const total = currentPlayerSnapshots.length;
-  const snapshot = total > 0 ? currentPlayerSnapshots[index] : undefined;
   const finalTime = total > 0 ? currentPlayerSnapshots[total - 1].time_seconds : 0;
-  const currentTime = snapshot?.time_seconds ?? 0;
-  const progress = total > 1 ? (index / (total - 1)) * 100 : 0;
+  const progress = finalTime > 0 ? (Math.min(currentTime, finalTime) / finalTime) * 100 : 0;
 
   if (timelineFill) timelineFill.style.width = progress + "%";
   replayTimelineTime.textContent =
     formatReplayClock(currentTime) + " / " + formatReplayClock(finalTime);
+}
+
+function updatePlaybackReadout(currentTime: number): void {
+  if (currentPlayerSnapshots.length === 0) return;
+  const index = Math.max(0, findSnapshotIndexAtOrBefore(currentPlayerSnapshots, currentTime));
+  const current = currentPlayerSnapshots[index];
+  const next = currentPlayerSnapshots[index + 1];
+  let tick = current.tick + (currentTime - current.time_seconds) / replayTickIntervalSeconds;
+
+  if (next && next.time_seconds > current.time_seconds) {
+    const fraction = Math.max(0, Math.min(1,
+      (currentTime - current.time_seconds) / (next.time_seconds - current.time_seconds),
+    ));
+    tick = current.tick + (next.tick - current.tick) * fraction;
+  }
+
+  byId<HTMLSpanElement>("player-snapshot-time").textContent =
+    "Match time " + formatReplayClock(currentTime);
+  byId<HTMLSpanElement>("player-snapshot-tick").textContent =
+    "Tick " + Math.round(tick).toLocaleString();
 }
 
 function updatePlaybackButton(): void {
@@ -678,7 +701,13 @@ function advancePlaybackFrame(nowMs: number): void {
     lastPlaybackFrameMs = nowMs;
   } else {
     const elapsed = Math.min((nowMs - lastPlaybackFrameMs) / 1000, 0.25);
-    playbackElapsedSeconds += elapsed * playbackSpeed;
+    const finalTime = currentPlayerSnapshots[currentPlayerSnapshots.length - 1]?.time_seconds ?? 0;
+    playbackElapsedSeconds = advanceReplayTime(
+      playbackElapsedSeconds,
+      elapsed,
+      playbackSpeed,
+      finalTime,
+    );
     lastPlaybackFrameMs = nowMs;
   }
 
@@ -691,6 +720,10 @@ function advancePlaybackFrame(nowMs: number): void {
   if (nextIndex !== currentSnapshotIndex) {
     renderPlayerSnapshot(nextIndex, true);
   }
+
+  renderPlayerMap(nextIndex, playbackElapsedSeconds);
+  updatePlaybackReadout(playbackElapsedSeconds);
+  updateReplayTimeline(playbackElapsedSeconds);
 
   if (nextIndex >= currentPlayerSnapshots.length - 1) {
     stopPlayback();
@@ -735,7 +768,7 @@ function renderPlayerSnapshot(index: number, keepPlaybackClock = false): void {
     cell.textContent = "No player controller / pawn samples were found in this replay.";
     row.append(cell);
     playerSnapshotRows.append(row);
-    renderPlayerMap(0);
+    renderPlayerMap(0, 0);
     updateReplayTimeline(0);
     updatePlaybackButton();
     return;
@@ -769,8 +802,8 @@ function renderPlayerSnapshot(index: number, keepPlaybackClock = false): void {
     playerSnapshotRows.append(row);
   }
 
-  renderPlayerMap(currentSnapshotIndex);
-  updateReplayTimeline(currentSnapshotIndex);
+  renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
+  updateReplayTimeline(snapshot.time_seconds);
   updatePlaybackButton();
 }
 
@@ -832,6 +865,9 @@ function renderReport(report: ReplayPreflightReport): void {
   );
 
   currentPlayerSnapshots = report.player_snapshots;
+  replayTickIntervalSeconds = Number.isFinite(report.tick_interval_seconds) && report.tick_interval_seconds > 0
+    ? report.tick_interval_seconds
+    : 1 / 64;
   currentSnapshotIndex = 0;
   mapLoadGeneration += 1;
   deadlockMapAssetsPromise = null;
@@ -959,6 +995,23 @@ playToggle.addEventListener("click", () => {
 
 playbackSpeedSelect.addEventListener("change", () => {
   playbackSpeed = Number(playbackSpeedSelect.value) || 1;
+});
+
+mapFullscreenButton.addEventListener("click", () => {
+  const fullscreenOperation = document.fullscreenElement
+    ? document.exitFullscreen()
+    : dropTarget.requestFullscreen();
+  void fullscreenOperation.catch(() => {
+    showToast("Full-screen map view is unavailable in this window.");
+  });
+});
+
+document.addEventListener("fullscreenchange", () => {
+  const fullscreen = document.fullscreenElement === dropTarget;
+  mapFullscreenButton.textContent = fullscreen ? "⛶ Exit full screen" : "⛶ Full screen";
+  mapFullscreenButton.setAttribute("aria-label", fullscreen ? "Exit full-screen map view" : "Show map full screen");
+  mapFullscreenButton.setAttribute("aria-pressed", String(fullscreen));
+  window.requestAnimationFrame(() => renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds));
 });
 
 mapRetryButton.addEventListener("click", () => {
