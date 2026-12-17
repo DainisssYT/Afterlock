@@ -1,76 +1,100 @@
 # Stage 0 — replay proof of concept
 
-**Status: started, not complete.** This note records what the current scaffold can inspect and what still requires a real Deadlock replay. It deliberately does not define the permanent gameplay data records.
+**Status: in progress.** The supplied gameplay replay has been manually inspected at the PBDEMS2 container/protobuf level. The app now has a deeper Boon-based entity-field inventory, but Stage 0 is not complete until the native app runs the replay and ten values are checked against the in-game replay.
 
-## Implemented in this branch
+## What is implemented
 
 - Tauri v2 desktop shell with a TypeScript/Vite frontend.
-- Native Tauri file-drop handling. The first test path is to drag a replay file into the app window.
-- Boon Rust parser pinned to `boon-deadlock = 0.20.0`.
+- Native Tauri file-drop handling.
+- Boon Rust parser pinned to boon-deadlock 0.20.0.
 - Local parser preflight:
-  - Opens an uncompressed `.dem` file.
-  - Calls Boon's demo verification and reads its map/build metadata and duration.
-  - Extracts game event names and counts.
-  - Streams parser snapshots and reports the peak active count for each raw entity class.
-  - Emits progress updates during snapshot scanning.
-- Zstandard signature detection independent of the file extension. Compressed replay decompression is not included yet.
-- Aggregate-only report: no Steam IDs, player names, or raw position/health data are displayed or sent to the frontend.
-- A Stage 0 checklist in the UI that leaves gameplay fields unverified.
+  - Opens an uncompressed .dem file and verifies it.
+  - Reads map/build metadata and replay duration.
+  - Counts raw event names and reports event counts.
+  - Streams entity snapshots and reports peak **active** entity counts by class.
+  - Every 256 parser snapshots, samples currently active entities of relevant classes and resolves their decoded field paths and primitive value types using the class serializer.
+  - Unions legacy game-event key names without returning event values.
+  - Emits progress updates.
+- Zstandard signature detection independent of extension. Decompression is not wired in yet.
+- Privacy-safe output: no Steam IDs, player names, entity values, or raw event values are shown or returned to the frontend.
+- Windows .ico and Linux/other .png Tauri app icons.
+- Frontend typecheck/build plus Windows/Linux Rust compile checks in GitHub Actions.
 
-## Known limitation
+## Supplied replay findings
 
-The development plan says to ask before adding a library. The Open-file picker is therefore not included in this first commit; use Tauri's built-in drag-and-drop event. A native file picker would normally use the official Tauri dialog plugin, but that is an additional dependency and has not been added.
+See STAGE_0_REPLAY_FINDINGS.md for the manual container and event inventory.
 
-The Zstandard magic is recognised (including files whose suffix may be `.bz2`), but no decompression library is included yet. A compressed file returns an explicit message rather than being misread as a raw demo. The initial parser smoke test must use an uncompressed `.dem`.
+Confirmed from the uploaded file:
+
+- PBDEMS2 Source 2 demo; uncompressed.
+- Header map name: **start**.
+- Build number: **10932**.
+- Playback duration: **1730.015625 seconds** (about 28m 50s).
+- Playback ticks: **110721**.
+- Server tick interval: **0.015625 seconds** (64 ticks/second).
+- The raw server session configuration reports gamemode = deathmatch. This is recorded as the internal value only; it has not been proven to map to the player-facing "Standard" mode label.
+- The class catalogue contains candidates for player pawns/controllers, troopers, crates/breakables, health pickups, Soul Bags, bosses, idols/Rejuvenator pickups and a predatory statue. A class catalogue entry does not prove that the class spawned in this match.
+- Legacy event keys include player_death and coordinate-named fields, but key names alone do not prove units, coordinate basis, or semantic reliability.
+
+## What the app's field inventory means
+
+The report samples field paths and primitive types. It intentionally does not output the field values, because these can contain player names, Steam IDs, positions, account identifiers, or other match data.
+
+The distinct-entity count means: unique entity slot + serial pairs where that field was seen at least once in the sampled, active snapshots. It is not a count of the full world population.
+
+**Important PVS limitation:** Source 2 retains entities that leave the client's potentially visible set, marking them inactive. An inactive entity is not necessarily destroyed or absent from the world. The UI therefore counts only currently active entities, and lack of an active sample must not be interpreted as proof that an object does not exist. See the Boon/pbdems2 entity lifecycle guide.
 
 ## Data availability matrix
 
-| Plan data | What this build knows | Status |
+| Plan data | Evidence available now | Status |
 |---|---|---|
-| Match map/build/duration | Boon metadata fields are read and shown | Parser path implemented; real replay still required |
-| Player identity / hero | Raw entity class counts only | Not validated |
-| Team | No field extraction yet | Not validated |
-| Position (x/y) | No field extraction yet | Not validated |
-| Health / max health / alive | No field extraction yet | Not validated |
-| Souls / unspent souls | No field extraction yet | Not validated |
-| Neutral camps / Haunts | Raw class names only | Not validated |
-| Wooden / Tough crates | Raw class names only | Not validated |
-| Healing Snacks | Raw class names only | Not validated |
-| Objectives / health | Raw class names and event names only | Not validated |
-| Troopers | Raw class names only | Not validated |
-| Soul Urn / buff statues | Raw class names and event names only | Not validated |
-| Death / damage / pickup / break events | Event-name inventory only; payload semantics and positions are not yet inspected | Not validated |
-| Static positions for intact breakables | Not built | Not validated |
-| Map image / geometry rights | Not determined by parser output | Manual rights check required |
+| Map/build/duration | Header and file-info metadata manually decoded; app reads the same Boon metadata | Metadata confirmed for this replay; re-run app for its report |
+| Game mode | Raw server configuration says deathmatch | Internal label confirmed; mapping to user-facing Standard requires in-game confirmation |
+| 12 player identities / hero selection | Class catalogue contains player pawn/controller definitions; no safe, verified hero-to-slot mapping yet | Not validated |
+| Team | Not confirmed against actual player entities and in-game view | Not validated |
+| Position (x/y) | Source 2 coordinate fields are split across cell + offset; actual player fields still need to be identified and cross-checked | Not validated |
+| Health / max health / alive | Damage events include health-related message types; actual pawn property paths and semantics need validation | Not validated |
+| Souls / unspent souls | Currency-change messages are present; exact entity/player field mapping still needs validation | Not validated |
+| Neutral camps / Haunts | Candidate neutral class definitions exist in the class catalogue | Not validated |
+| Wooden / Tough crates | Crate and breakable class definitions exist | Not validated |
+| Healing Snacks | Health-pickup class definition exists | Not validated |
+| Objectives / health | Boss/structure class definitions and boss damage/kill messages exist | Not validated |
+| Troopers | Trooper class definitions exist | Not validated |
+| Soul Urn / buff statues | Idol/Rejuvenator and statue-related class definitions exist | Not validated |
+| Death events | 76 legacy player_death events in this replay; includes key names that appear to describe victim/attacker and victim coordinates | Event presence confirmed; key semantics and coordinates not validated |
+| Damage / pickup / break events | Damage and Soul Bag pickup user-message types are present; breakable spawn/break behavior is not established | Partially observed; not validated |
+| Static positions for intact breakables | Not built; PVS and breakable events may not expose all intact-object positions | Not validated |
+| Map image / geometry rights | Not determined by replay parsing | Manual rights check required |
 
-## What is needed to complete Stage 0
+## What is still required to complete Stage 0
 
-1. Run this build on one real, uncompressed Deadlock replay from the supported game version.
-2. Save the private replay locally; do not commit replay files to Git.
-3. Inspect the raw entity class inventory and serializer field names for player pawns, objectives, breakables, healing snacks, camps and other world objects.
-4. Confirm which fields have usable values at multiple points in the replay (including position, team, health, alive state, souls and unspent souls).
-5. Confirm whether breakable entities are present while intact or only reported when destroyed.
-6. Compare ten concrete values at known replay moments against the in-game replay. Record the observed timestamp, entity/value, parser output, in-game value and pass/fail in a local test note. Do not invent expected values.
-7. Verify any proposed Deadlock map image or geometry source and its rights before bundling it.
-8. Decide the map-coordinate transform and how it changes between map versions.
-9. Only after the evidence is collected, propose the permanent, versioned replay snapshot/object/event data records for approval.
+1. Run the new build on the supplied replay from the local desktop app.
+2. Review the entity field inventory for player pawns/controllers, troopers, crates, breakables, health snacks, camps and objectives. The report lists paths and types but no raw values.
+3. Identify the exact cell + offset fields for player world positions. Boon provides a helper that combines these coordinate components; do not use offset fields alone.
+4. Identify and validate team, hero, health, max health, alive state, souls and unspent souls.
+5. Confirm whether breakables are represented while intact, or whether the app needs a static position list per map version.
+6. Cross-check ten values at known moments against the in-game replay. Record timestamp, field, parser value, in-game value and pass/fail in a local test note. Keep the report private and do not commit player-identifying values.
+7. Confirm whether deathmatch is the internal label for the user's reported Standard mode.
+8. Verify rights for any Valve-derived map image or geometry. Do not copy game textures or extracted map art into the project without permission.
+9. Only after these checks, propose the permanent, versioned replay snapshot/object/event data records for approval.
 
 ## Running locally
 
-Install the Tauri v2 prerequisites for your operating system, Rust 1.88+, and Node.js. Then run:
+Requirements: Node.js 22+, Rust 1.88+, and the platform prerequisites for Tauri v2.
 
-```sh
+~~~sh
 npm install
 npm run tauri dev
-```
+~~~
 
-Drag an uncompressed `.dem` file into the desktop window. The report lists raw entity classes and game event names. It is not yet a playable map or a claim that every planned data layer is supported.
+Drag the uncompressed .dem replay into the desktop window. The report lists active classes, sampled entity field paths/types, event counts and legacy event key names. It is not yet a playable map or a claim that every planned data layer is supported.
 
-## Dependency and compatibility note
+## Dependencies and compatibility
 
 - Tauri v2 is the framework selected in the development plan.
-- Boon is used as the plan's recommended Rust replay parser. The dependency is pinned exactly to `0.20.0` so parser behavior does not change silently on a future version update.
-- Boon's documentation says demos recorded with the City Never Sleeps update (29 September 2026) or later require Boon 0.11.0 or later. This pin is newer than that minimum.
-- Boon currently documents Rust 1.88+ and edition 2024.
+- Boon is pinned exactly to 0.20.0. That release depends on pbdems2 0.4.4, which provides entity state, serializer-backed field paths, and playback snapshots.
+- The parser version is deliberately pinned so parsing behavior does not silently change on an update.
+- The app currently accepts uncompressed .dem files. It detects Zstandard-compressed files and returns a clear message, but decompression is not yet included.
+- The app does not upload the replay or its parsed data.
 
-This is an initial implementation, not a Stage 0 completion claim.
+This is not a Stage 0 completion claim.

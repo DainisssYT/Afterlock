@@ -17,6 +17,18 @@ interface ClassCountRow {
   peak_instances: number;
 }
 
+interface EntityFieldRow {
+  class_name: string;
+  field_path: string;
+  value_kind: string;
+  distinct_entities: number;
+}
+
+interface EventFieldRow {
+  event_name: string;
+  field_names: string[];
+}
+
 interface ReplayPreflightReport {
   file_name: string;
   map_name: string;
@@ -26,18 +38,23 @@ interface ReplayPreflightReport {
   game_event_count: number;
   entity_classes: ClassCountRow[];
   event_kinds: CountRow[];
+  entity_fields: EntityFieldRow[];
+  event_fields: EventFieldRow[];
+  field_sample_interval: number;
+  field_sample_count: number;
   parse_duration_ms: number;
   notes: string;
 }
 
 interface ReplayProgress {
   snapshots_scanned: number;
+  field_sample_count: number;
 }
 
 const byId = <T extends HTMLElement>(id: string): T => {
   const element = document.getElementById(id);
   if (!element) {
-    throw new Error(`Required UI element #${id} was not found.`);
+    throw new Error(\`Required UI element #\${id} was not found.\`);
   }
   return element as T;
 };
@@ -79,11 +96,11 @@ function showBusy(fileName: string): void {
   dropState.hidden = true;
   results.hidden = true;
   analysisState.hidden = false;
-  byId<HTMLHeadingElement>("analysis-title").textContent = `Inspecting ${fileName}`;
-  analysisProgress.textContent = "Reading replay metadata and streaming entity snapshots…";
+  byId<HTMLHeadingElement>("analysis-title").textContent = \`Inspecting \${fileName}\`;
+  analysisProgress.textContent = "Reading replay metadata, events, and sampled entity fields…";
   matchContext.textContent = "ANALYSING REPLAY";
   clearButton.disabled = true;
-  setStatus("The replay is being inspected locally.");
+  setStatus("The replay is being inspected locally. Field values are not exported.");
 }
 
 function showError(message: string): void {
@@ -126,6 +143,73 @@ function addTableRows(
   }
 }
 
+function addEntityFieldRows(
+  body: HTMLTableSectionElement,
+  rows: EntityFieldRow[],
+): void {
+  body.replaceChildren();
+
+  if (rows.length === 0) {
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = 4;
+    cell.className = "empty-cell";
+    cell.textContent = "No relevant decoded entity fields were sampled.";
+    row.append(cell);
+    body.append(row);
+    return;
+  }
+
+  for (const item of rows) {
+    const row = document.createElement("tr");
+    const values = [
+      item.class_name,
+      item.field_path,
+      item.value_kind,
+      item.distinct_entities.toLocaleString(),
+    ];
+
+    values.forEach((value, index) => {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      if (index < 3) cell.className = "class-name";
+      else cell.className = "number-cell";
+      row.append(cell);
+    });
+    body.append(row);
+  }
+}
+
+function addEventFieldRows(
+  body: HTMLTableSectionElement,
+  rows: EventFieldRow[],
+): void {
+  body.replaceChildren();
+
+  if (rows.length === 0) {
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = 2;
+    cell.className = "empty-cell";
+    cell.textContent = "No legacy event key names were reported.";
+    row.append(cell);
+    body.append(row);
+    return;
+  }
+
+  for (const item of rows) {
+    const row = document.createElement("tr");
+    const nameCell = document.createElement("td");
+    const fieldsCell = document.createElement("td");
+    nameCell.className = "class-name";
+    nameCell.textContent = item.event_name;
+    fieldsCell.className = "field-list";
+    fieldsCell.textContent = item.field_names.join(", ");
+    row.append(nameCell, fieldsCell);
+    body.append(row);
+  }
+}
+
 function renderReport(report: ReplayPreflightReport): void {
   isBusy = false;
   analysisState.hidden = true;
@@ -134,14 +218,14 @@ function renderReport(report: ReplayPreflightReport): void {
   clearButton.disabled = false;
   matchContext.textContent = "REPLAY SCAN COMPLETE";
   setStatus(
-    `Scanned in ${(report.parse_duration_ms / 1000).toFixed(1)}s. Field-level validation is still pending.`,
+    \`Scanned in \${(report.parse_duration_ms / 1000).toFixed(1)}s. \${report.field_sample_count.toLocaleString()} field samples collected.\`,
   );
 
   byId<HTMLHeadingElement>("result-file").textContent = report.file_name;
   byId<HTMLSpanElement>("metric-map").textContent = report.map_name || "Unknown";
   byId<HTMLSpanElement>("metric-build").textContent = report.build_number || "Unknown";
   byId<HTMLSpanElement>("metric-duration").textContent = report.duration_seconds
-    ? `${report.duration_seconds}s`
+    ? \`\${report.duration_seconds}s\`
     : "Unknown";
   byId<HTMLSpanElement>("metric-snapshots").textContent =
     report.snapshots_scanned.toLocaleString();
@@ -151,13 +235,18 @@ function renderReport(report: ReplayPreflightReport): void {
   byId<HTMLSpanElement>("game-event-count").textContent =
     report.game_event_count.toLocaleString();
 
+  byId<HTMLSpanElement>("entity-field-count").textContent =
+    report.entity_fields.length.toLocaleString();
+  byId<HTMLSpanElement>("event-field-count").textContent =
+    report.event_fields.length.toLocaleString();
+
   addTableRows(
     byId<HTMLTableSectionElement>("entity-class-rows"),
     report.entity_classes.map((item) => ({
       name: item.name,
       count: item.peak_instances,
     })),
-    "No entity classes were observed.",
+    "No active entity classes were observed.",
   );
 
   addTableRows(
@@ -166,13 +255,24 @@ function renderReport(report: ReplayPreflightReport): void {
     "No game events were reported by the parser.",
   );
 
+  addEntityFieldRows(
+    byId<HTMLTableSectionElement>("entity-field-rows"),
+    report.entity_fields,
+  );
+
+  addEventFieldRows(
+    byId<HTMLTableSectionElement>("event-field-rows"),
+    report.event_fields,
+  );
+
   const metadataState = document.querySelector<HTMLElement>("#check-metadata .state");
   if (metadataState) {
     metadataState.textContent = "PARSED";
     metadataState.className = "state state-parsed";
   }
 
-  byId<HTMLParagraphElement>("report-note").textContent = report.notes;
+  byId<HTMLParagraphElement>("report-note").textContent =
+    \`\${report.notes} Entity fields are sampled every \${report.field_sample_interval} parser ticks; field presence is evidence of decoding, not semantic validation.\`;
   byId<HTMLSpanElement>("result-status").textContent = "SCAN COMPLETE";
 }
 
@@ -182,7 +282,7 @@ async function inspectReplay(path: string): Promise<void> {
     return;
   }
 
-  const fileName = path.split(/[\\/]/).pop() || "replay";
+  const fileName = path.split(/[\\\\/]/).pop() || "replay";
   const extension = fileName.toLowerCase();
   if (!extension.endsWith(".dem") && !extension.endsWith(".bz2") && !extension.endsWith(".zst")) {
     showError("Unsupported file extension. Drop a .dem or compressed replay file.");
@@ -211,6 +311,8 @@ function clearReplay(): void {
   setStatus("Waiting for a replay file.");
   byId<HTMLTableSectionElement>("entity-class-rows").replaceChildren();
   byId<HTMLTableSectionElement>("game-event-rows").replaceChildren();
+  byId<HTMLTableSectionElement>("entity-field-rows").replaceChildren();
+  byId<HTMLTableSectionElement>("event-field-rows").replaceChildren();
 
   const metadataState = document.querySelector<HTMLElement>("#check-metadata .state");
   if (metadataState) {
@@ -259,7 +361,7 @@ if ("__TAURI_INTERNALS__" in window) {
   void listen<ReplayProgress>("replay-progress", (event) => {
     if (isBusy) {
       analysisProgress.textContent =
-        `Scanned ${event.payload.snapshots_scanned.toLocaleString()} parser snapshots…`;
+        \`Scanned \${event.payload.snapshots_scanned.toLocaleString()} snapshots; sampled \${event.payload.field_sample_count.toLocaleString()} times…\`;
     }
   });
 } else {

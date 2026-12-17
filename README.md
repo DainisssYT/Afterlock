@@ -8,9 +8,13 @@ AI was used in the development of this app.
 
 ## Current development status
 
-The project follows [Afterlock_Development_Plan.docx](Afterlock_Development_Plan.docx) in order. The licensed UI asset pack is included in `assets/`; see [the asset guide](docs/ASSET_AND_UI_GUIDE.md).
+The project follows Afterlock_Development_Plan.docx in order. The licensed UI asset pack is included in assets/; see the asset guide in docs/ASSET_AND_UI_GUIDE.md.
 
-**Current stage: Stage 0 — Proof of concept.** The initial desktop shell uses Tauri v2, TypeScript/Vite, and Boon Rust parser `0.20.0`. It can inspect an uncompressed replay dropped into the desktop window and report metadata, raw event names, and raw entity-class counts. This is only a parser inventory, not validation of player/map fields or a playable map. See [Stage 0 status](docs/STAGE_0_REPLAY_PREFLIGHT.md).
+**Current stage: Stage 0 — Proof of concept.** The desktop shell uses Tauri v2, TypeScript/Vite, and Boon Rust parser 0.20.0. It can inspect an uncompressed replay dropped into the desktop window and report metadata, raw event names, active entity classes, sampled entity field paths/types, and legacy event key names. The report never returns field values or player identifiers. This is still a preflight inventory, not a playable map or a claim that every planned map layer is supported.
+
+- Stage 0 implementation and remaining validation: docs/STAGE_0_REPLAY_PREFLIGHT.md
+- Findings from the supplied test replay: docs/STAGE_0_REPLAY_FINDINGS.md
+- Asset and licence guide: docs/ASSET_AND_UI_GUIDE.md
 
 No replay files or private reference data belong in Git.
 
@@ -23,23 +27,23 @@ Requirements:
 
 Install frontend dependencies and start the desktop app:
 
-```sh
+~~~sh
 npm install
 npm run tauri dev
-```
+~~~
 
-Drag an uncompressed Deadlock `.dem` replay into the application window. Zstandard-compressed replay files are detected but not decompressed in this initial proof of concept.
+Drag an uncompressed Deadlock .dem replay into the desktop window. Zstandard-compressed replay files are detected but not decompressed in this initial proof of concept.
 
 Build the frontend:
 
-```sh
+~~~sh
 npm run build
-```
+~~~
 
 ## Licences
 
-- Tabler icons: MIT; see `assets/icons/tabler/LICENSE`.
-- Inter font: SIL Open Font Licence 1.1; see `assets/fonts/Inter-OFL.txt`.
+- Tabler icons: MIT; see assets/icons/tabler/LICENSE.
+- Inter font: SIL Open Font Licence 1.1; see assets/fonts/Inter-OFL.txt.
 - The original map UI mockup and project-authored source files are provided for this project.
 
 Deadlock is a Valve property. Afterlock is an unofficial fan project and does not claim ownership of Valve game assets. Check rights before redistributing any Valve-derived images or map geometry.

@@ -1015,3 +1015,30 @@ td.class-name {
     font-size: 8px;
   }
 }
+
+
+.state-parsed {
+  color: #80d5a5;
+}
+
+.report-columns-wide {
+  margin-top: 9px;
+}
+
+.table-wrap-tall {
+  max-height: 250px;
+}
+
+.field-list {
+  color: #b7c5d1;
+  font-size: 8px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.report-note {
+  padding: 8px 10px;
+  border: 1px solid rgba(71, 147, 195, 0.18);
+  border-radius: 7px;
+  background: rgba(15, 115, 191, 0.045);
+}
