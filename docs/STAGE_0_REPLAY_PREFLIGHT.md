@@ -18,7 +18,7 @@
   - Unions legacy game-event key names without returning event values.
   - Emits progress updates.
 - Zstandard and BZip2 signature detection independent of extension, with streaming decompression into a temporary local file. A 2 GiB decompressed-size limit protects local disk space.
-- Privacy-aware output: no Steam IDs, player names or raw event values are read or returned. The local player inspector does show numeric match-state values (positions, health, hero/team IDs and currencies) so the user can compare them with the game. These diagnostic samples are never uploaded.
+- Privacy-aware output: the report contains no player names, Steam IDs, or raw event values. Boon decodes event payloads locally for schema inspection, but only event/key names and aggregate counts are copied into the report; decoded payload values are discarded. Player samples use anonymous numeric slots. Nothing is uploaded.
 - Windows .ico and Linux/other .png Tauri app icons.
 - Frontend typecheck/build plus Windows/Linux Rust compile and unit-test checks in GitHub Actions.
 
