@@ -462,6 +462,201 @@ function renderPlayerMapLegend(): void {
 }
 
 
+function collectStaticMapMarkers(entities: DeadlockMapEntities | null | undefined): StaticMapMarker[] {
+  if (!entities) return [];
+  const markers: StaticMapMarker[] = [];
+  const categories: Array<[keyof DeadlockMapEntities, string]> = [
+    ["crates", "wooden_crate"],
+    ["tough_crates", "metal_crate"],
+    ["golden_statues", "golden_statue"],
+    ["soul_urn_pads", "urn_pad"],
+    ["soul_urn_spawns", "urn_spawn"],
+    ["healing_snacks", "healing_snack"],
+    ["shops", "shop"],
+    ["base_sentries", "base_sentry"],
+    ["bells", "bell"],
+    ["bounce_pads", "bounce_pad"],
+    ["bridge_buffs", "bridge_buff"],
+    ["climb_ropes", "climb_rope"],
+    ["cosmic_veils", "cosmic_veil"],
+    ["steam_vents", "steam_vent"],
+    ["teleporters", "teleporter"],
+    ["unstable_rifts", "unstable_rift"],
+  ];
+
+  for (const [category, kind] of categories) {
+    const entries = entities[category];
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      const position = entry?.position;
+      if (!Array.isArray(position) || position.length < 2 ||
+          !Number.isFinite(position[0]) || !Number.isFinite(position[1])) continue;
+      markers.push({
+        kind,
+        x: position[0],
+        y: position[1],
+        z: Number.isFinite(position[2]) ? position[2] : 0,
+        team: Number.isFinite(entry.team) ? entry.team as number : null,
+      });
+    }
+  }
+  return markers;
+}
+
+function isMapLayerEnabled(kind: string): boolean {
+  if (["wooden_crate", "metal_crate", "golden_statue", "breakable", "healing_snack", "soul_bag", "rejuvenator"].includes(kind)) {
+    return mapLayerVisibility.props;
+  }
+  if (kind === "trooper" || kind === "neutral") return mapLayerVisibility.troopers;
+  if (["guardian", "walker", "base_guardian", "shrine", "patron", "mid_boss"].includes(kind)) {
+    return mapLayerVisibility.objectives;
+  }
+  if (["urn", "urn_pad", "urn_spawn"].includes(kind)) return mapLayerVisibility.urn;
+  if (kind === "sinners_sacrifice") return mapLayerVisibility.sinners;
+  return mapLayerVisibility.interactables;
+}
+
+function getMapTeamColour(team: number | null): string {
+  if (team === 2 || team === 0) return "#55C0D5";
+  if (team === 3 || team === 1) return "#E87569";
+  return "#E2B75F";
+}
+
+function getMapObjectsAtTime(timeSeconds: number): MapObjectSample[] {
+  const snapshots = currentMapObjectSnapshots;
+  const index = findSnapshotIndexAtOrBefore(snapshots, timeSeconds);
+  if (index < 0) return [];
+  const current = snapshots[index];
+  const next = snapshots[index + 1];
+  if (!next || next.time_seconds <= current.time_seconds || timeSeconds <= current.time_seconds) {
+    return current.objects;
+  }
+
+  const progress = Math.max(0, Math.min(1,
+    (timeSeconds - current.time_seconds) / (next.time_seconds - current.time_seconds),
+  ));
+  const nextByIdentity = new Map(
+    next.objects.map(object => [object.entity_index + ":" + object.entity_serial, object]),
+  );
+  return current.objects.map(object => {
+    const later = nextByIdentity.get(object.entity_index + ":" + object.entity_serial);
+    if (!later) return object;
+    return {
+      ...object,
+      x: object.x + (later.x - object.x) * progress,
+      y: object.y + (later.y - object.y) * progress,
+      z: object.z + (later.z - object.z) * progress,
+      team_num: later.team_num ?? object.team_num,
+      health: later.health ?? object.health,
+      max_health: later.max_health ?? object.max_health,
+    };
+  });
+}
+
+function drawMapSymbol(
+  context: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  kind: string,
+  colour: string,
+): void {
+  context.save();
+  context.translate(x, y);
+  context.fillStyle = colour;
+  context.strokeStyle = "#101820";
+  context.lineWidth = 1.4;
+
+  if (kind === "wooden_crate" || kind === "metal_crate" || kind === "breakable") {
+    const size = kind === "metal_crate" ? 5.2 : 4.7;
+    context.fillRect(-size, -size, size * 2, size * 2);
+    context.strokeRect(-size, -size, size * 2, size * 2);
+    if (kind === "metal_crate") {
+      context.strokeStyle = "rgba(255,255,255,0.7)";
+      context.beginPath();
+      context.moveTo(-3, -3); context.lineTo(3, 3);
+      context.moveTo(3, -3); context.lineTo(-3, 3);
+      context.stroke();
+    }
+  } else if (kind === "golden_statue") {
+    context.rotate(Math.PI / 4);
+    context.fillRect(-5, -5, 10, 10);
+    context.strokeRect(-5, -5, 10, 10);
+    context.rotate(-Math.PI / 4);
+    context.fillStyle = "#fff2b0";
+    context.fillRect(-1, -3, 2, 6);
+  } else if (kind === "trooper" || kind === "neutral") {
+    context.beginPath();
+    context.arc(0, 0, kind === "trooper" ? 3.2 : 2.7, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
+  } else {
+    const labels: Record<string, string> = {
+      guardian: "G", walker: "W", base_guardian: "BG", shrine: "S",
+      patron: "P", mid_boss: "MB", urn: "U", sinners_sacrifice: "SS",
+      urn_pad: "UP", urn_spawn: "U", rejuvenator: "R", healing_snack: "+",
+      soul_bag: "$", shop: "SH", base_sentry: "BS", bell: "B",
+      bounce_pad: "↗", bridge_buff: "BB", climb_rope: "CR",
+      cosmic_veil: "CV", steam_vent: "V", teleporter: "T", unstable_rift: "R",
+    };
+    const label = labels[kind] ?? "?";
+    const radius = label.length > 1 ? 9 : 7.5;
+    context.beginPath();
+    context.arc(0, 0, radius, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
+    context.fillStyle = "#101820";
+    context.font = "800 7px Inter, sans-serif";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText(label, 0, 0.5);
+  }
+  context.restore();
+}
+
+function drawMapObjects(
+  context: CanvasRenderingContext2D,
+  viewport: { x: number; y: number; width: number; height: number },
+  project: (x: number, y: number) => { x: number; y: number } | null,
+  timeSeconds: number,
+): number {
+  let drawn = 0;
+  for (const marker of currentStaticMapMarkers) {
+    if (!isMapLayerEnabled(marker.kind)) continue;
+    const point = project(marker.x, marker.y);
+    if (!point) continue;
+    const colour = marker.kind === "wooden_crate" ? "#ad835b"
+      : marker.kind === "metal_crate" ? "#aebac4"
+      : marker.kind === "golden_statue" ? "#f0c64c"
+      : marker.kind.startsWith("urn_") ? "#f3c65a"
+      : getMapTeamColour(marker.team);
+    drawMapSymbol(context, point.x, point.y, marker.kind, colour);
+    drawn += 1;
+  }
+
+  const dynamic = getMapObjectsAtTime(timeSeconds);
+  for (const object of dynamic) {
+    if (!isMapLayerEnabled(object.kind)) continue;
+    const point = project(object.x, object.y);
+    if (!point) continue;
+    let colour = getMapTeamColour(object.team_num);
+    if (object.kind === "guardian" || object.kind === "walker" ||
+        object.kind === "base_guardian" || object.kind === "shrine") {
+      colour = getMapTeamColour(object.team_num);
+    } else if (object.kind === "neutral" || object.kind === "mid_boss") {
+      colour = "#e7b95b";
+    } else if (object.kind === "urn") {
+      colour = "#ffda65";
+    } else if (object.kind === "sinners_sacrifice") {
+      colour = "#b28be8";
+    } else if (object.kind === "trooper") {
+      colour = getMapTeamColour(object.team_num);
+    }
+    drawMapSymbol(context, point.x, point.y, object.kind, colour);
+    drawn += 1;
+  }
+  return drawn;
+}
+
 async function fetchJson<T>(url: string): Promise<T> {
   const response = await fetch(url, { headers: { Accept: "application/json" } });
   if (!response.ok) throw new Error("Map service returned HTTP " + response.status + ".");
