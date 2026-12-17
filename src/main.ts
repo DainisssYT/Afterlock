@@ -161,6 +161,7 @@ let deadlockMapRadius = 0;
 let deadlockMapAssetVersion: number | null = null;
 let deadlockMapAssetsReady = false;
 let deadlockMapAssetsPromise: Promise<void> | null = null;
+let mapLoadGeneration = 0;
 
 const DEADLOCK_ASSET_API = "https://api.deadlock-api.com/v1/assets";
 let isPlaying = false;
@@ -188,6 +189,8 @@ function showToast(message: string): void {
 function showBusy(fileName: string): void {
   stopPlayback();
   isBusy = true;
+  mapLoadGeneration += 1;
+  deadlockMapAssetsPromise = null;
   currentReplayMapName = "";
   playerMapArt.hidden = true;
   playerMapCanvas.hidden = true;
@@ -206,6 +209,8 @@ function showBusy(fileName: string): void {
 function showError(message: string): void {
   isBusy = false;
   stopPlayback();
+  mapLoadGeneration += 1;
+  deadlockMapAssetsPromise = null;
   currentReplayMapName = "";
   playerMapArt.hidden = true;
   playerMapCanvas.hidden = true;
@@ -442,8 +447,10 @@ function showMapLoadError(error: unknown): void {
 
 async function loadDeadlockMapAssets(): Promise<void> {
   if (!currentReplayMapName) return;
-  if (currentReplayMapName.toLowerCase() !== "start") {
-    showMapLoadError(new Error("No matching top-down asset set is configured for replay map '" + currentReplayMapName + "'."));
+  const replayMapName = currentReplayMapName;
+  const loadGeneration = mapLoadGeneration;
+  if (replayMapName.toLowerCase() !== "start") {
+    showMapLoadError(new Error("No matching top-down asset set is configured for replay map '" + replayMapName + "'."));
     return;
   }
 
@@ -469,6 +476,7 @@ async function loadDeadlockMapAssets(): Promise<void> {
     let clientVersion: number | null = null;
     try {
       const versions = await fetchJson<number[]>(DEADLOCK_ASSET_API + "/client-versions");
+      if (loadGeneration !== mapLoadGeneration) return;
       if (Array.isArray(versions)) {
         const valid = versions.filter((version) => Number.isSafeInteger(version) && version > 0)
           .sort((a, b) => a - b);
@@ -481,6 +489,7 @@ async function loadDeadlockMapAssets(): Promise<void> {
     const mapUrl = DEADLOCK_ASSET_API + "/map" +
       (clientVersion === null ? "" : "?client_version=" + clientVersion);
     const data = await fetchJson<DeadlockMapResponse>(mapUrl);
+    if (loadGeneration !== mapLoadGeneration) return;
     const radius = Number(data.radius);
     if (!Number.isFinite(radius) || radius <= 0) {
       throw new Error("The map service returned an invalid minimap radius.");
@@ -492,9 +501,16 @@ async function loadDeadlockMapAssets(): Promise<void> {
 
     await loadMapImage(playerMapBaseImage, baseUrl);
     await Promise.all([
-      loadMapImage(playerMapTunnelsImage, trustedMapImageUrl(images?.mid_tunnels)).catch(() => undefined),
-      loadMapImage(playerMapRatTunnelsImage, trustedMapImageUrl(images?.rat_tunnels)).catch(() => undefined),
+      loadMapImage(playerMapTunnelsImage, trustedMapImageUrl(images?.mid_tunnels)).catch(() => {
+        playerMapTunnelsImage.hidden = true;
+        playerMapTunnelsImage.removeAttribute("src");
+      }),
+      loadMapImage(playerMapRatTunnelsImage, trustedMapImageUrl(images?.rat_tunnels)).catch(() => {
+        playerMapRatTunnelsImage.hidden = true;
+        playerMapRatTunnelsImage.removeAttribute("src");
+      }),
     ]);
+    if (loadGeneration !== mapLoadGeneration) return;
     if (playerMapBaseImage.naturalWidth <= 0 || playerMapBaseImage.naturalHeight <= 0) {
       throw new Error("The loaded map image has no valid dimensions.");
     }
@@ -519,8 +535,10 @@ async function loadDeadlockMapAssets(): Promise<void> {
     mapSourceText.textContent = "Deadlock game-file map assets v" + versionLabel +
       " via Deadlock API. Player X/Y uses the game's minimap transform; the replay build is shown separately.";
     renderPlayerMap(currentSnapshotIndex);
-  })().catch(showMapLoadError).finally(() => {
-    deadlockMapAssetsPromise = null;
+  })().catch((error: unknown) => {
+    if (loadGeneration === mapLoadGeneration) showMapLoadError(error);
+  }).finally(() => {
+    if (loadGeneration === mapLoadGeneration) deadlockMapAssetsPromise = null;
   });
   return deadlockMapAssetsPromise;
 }
@@ -837,6 +855,8 @@ function renderReport(report: ReplayPreflightReport): void {
 
   currentPlayerSnapshots = report.player_snapshots;
   currentSnapshotIndex = 0;
+  mapLoadGeneration += 1;
+  deadlockMapAssetsPromise = null;
   currentReplayMapName = report.map_name || "";
   playerMapArt.hidden = true;
   playerMapCanvas.hidden = true;
@@ -911,6 +931,8 @@ function clearReplay(): void {
   stopPlayback();
   currentPlayerSnapshots = [];
   currentSnapshotIndex = 0;
+  mapLoadGeneration += 1;
+  deadlockMapAssetsPromise = null;
   currentReplayMapName = "";
   mapTeamOrder = [];
   playerMapArt.hidden = true;
