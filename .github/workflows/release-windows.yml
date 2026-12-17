@@ -1,0 +1,39 @@
+name: Windows installer
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install frontend dependencies
+        run: npm install
+      - name: Set unique release version
+        shell: pwsh
+        run: |
+          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $config.version = "0.1.${{ github.run_number }}"
+          $config | ConvertTo-Json -Depth 100 | Set-Content src-tauri/tauri.conf.json
+      - name: Build and publish installer
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v0.1.${{ github.run_number }}
+          releaseName: Afterlock v0.1.${{ github.run_number }}
+          releaseBody: Download the Windows installer below and run the setup file.
+          releaseDraft: false
+          prerelease: false
+          args: --bundles nsis
