@@ -63,6 +63,26 @@ test("player positions interpolate smoothly between denser 10 Hz samples", () =>
   ]);
 });
 
+test("player height interpolates with horizontal position when both samples contain Z", () => {
+  const samples = [
+    { time_seconds: 0, players: [{ slot: 3, x: 0, y: 0, z: 100 }] },
+    { time_seconds: 1, players: [{ slot: 3, x: 100, y: 50, z: 300 }] },
+  ];
+  assert.deepEqual(interpolatePlayerPositions(samples, 0.25), [
+    { slot: 3, x: 25, y: 12.5, z: 150 },
+  ]);
+});
+
+test("missing height remains unknown instead of being treated as ground level", () => {
+  const samples = [
+    { time_seconds: 0, players: [{ slot: 4, x: 0, y: 0, z: null }] },
+    { time_seconds: 1, players: [{ slot: 4, x: 100, y: 50, z: 200 }] },
+  ];
+  assert.deepEqual(interpolatePlayerPositions(samples, 0.5), [
+    { slot: 4, x: 50, y: 25, z: null },
+  ]);
+});
+
 test("playback speed scales replay seconds independently of display frames", () => {
   assert.equal(advanceReplayTime(10, 0.5, 2, 100), 11);
   assert.equal(advanceReplayTime(10, 0.5, 0.5, 100), 10.25);
