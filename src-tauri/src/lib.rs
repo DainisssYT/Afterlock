@@ -124,6 +124,7 @@ struct PlayerSample {
     life_state: Option<i64>,
     current_souls: Option<i64>,
     spent_souls: Option<i64>,
+    carrying_urn: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -131,6 +132,26 @@ struct PlayerSnapshot {
     tick: i32,
     time_seconds: f64,
     players: Vec<PlayerSample>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+struct MapObjectSample {
+    entity_index: i32,
+    entity_serial: u32,
+    kind: &'static str,
+    team_num: Option<i64>,
+    x: f32,
+    y: f32,
+    z: f32,
+    health: Option<i64>,
+    max_health: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+struct MapObjectSnapshot {
+    tick: i32,
+    time_seconds: f64,
+    objects: Vec<MapObjectSample>,
 }
 
 #[derive(Debug, Default)]
@@ -155,6 +176,9 @@ struct ReplayPreflightReport {
     field_sample_interval: u64,
     field_sample_count: u64,
     player_snapshots: Vec<PlayerSnapshot>,
+    map_object_snapshots: Vec<MapObjectSnapshot>,
+    urn_tracking_available: bool,
+    map_object_sample_interval_ticks: i32,
     parse_duration_ms: u64,
     notes: String,
 }
@@ -194,6 +218,84 @@ fn has_fields(entity: &boon::Entity, keys: &[Option<u64>; 3]) -> bool {
     keys.iter().all(|key| {
         key.is_some_and(|resolved| entity.fields.contains_key(&resolved))
     })
+}
+
+const MAP_OBJECT_SAMPLE_RATE_HZ: f64 = 5.0;
+
+fn map_object_sample_interval_ticks(tick_interval_seconds: f64) -> i32 {
+    if tick_interval_seconds.is_finite() && tick_interval_seconds > 0.0 {
+        (1.0 / (tick_interval_seconds * MAP_OBJECT_SAMPLE_RATE_HZ))
+            .round()
+            .max(1.0) as i32
+    } else {
+        (64.0 / MAP_OBJECT_SAMPLE_RATE_HZ).round().max(1.0) as i32
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct MapObjectKeys {
+    cell: [Option<u64>; 3],
+    offset: [Option<u64>; 3],
+    team: Option<u64>,
+    health: Option<u64>,
+    max_health: Option<u64>,
+    life_state: Option<u64>,
+}
+
+impl MapObjectKeys {
+    fn resolve(serializer: &boon::Serializer) -> Self {
+        let origin = "CBodyComponent.m_skeletonInstance.m_vecOrigin";
+        Self {
+            cell: std::array::from_fn(|axis| {
+                serializer.resolve_field_key(&format!("{}.m_cell{}", origin, ['X', 'Y', 'Z'][axis]))
+            }),
+            offset: std::array::from_fn(|axis| {
+                serializer.resolve_field_key(&format!("{}.m_vec{}", origin, ['X', 'Y', 'Z'][axis]))
+            }),
+            team: serializer.resolve_field_key("m_iTeamNum"),
+            health: serializer.resolve_field_key("m_iHealth"),
+            max_health: serializer.resolve_field_key("m_iMaxHealth"),
+            life_state: serializer.resolve_field_key("m_lifeState"),
+        }
+    }
+}
+
+fn map_object_kind(class_name: &str) -> Option<&'static str> {
+    match class_name {
+        "CNPC_Trooper" => Some("trooper"),
+        "CNPC_TrooperNeutral" => Some("neutral"),
+        "CNPC_TrooperBoss" => Some("guardian"),
+        "CNPC_Boss_Tier2" => Some("walker"),
+        "CNPC_BarrackBoss" => Some("base_guardian"),
+        "CCitadel_Destroyable_Building" => Some("shrine"),
+        "CNPC_Boss_Tier3" | "CNPC_Boss_Tier3Core" => Some("patron"),
+        "CNPC_MidBoss" => Some("mid_boss"),
+        "CCitadelItemPickupIdol" => Some("urn"),
+        "CNPC_Neutral_SinnersSacrifice" | "CNPC_Neutral_SinnersSacrifice_Hideout" => Some("sinners_sacrifice"),
+        "CCitadel_Nano_Predatory_Statue" => Some("golden_statue"),
+        "CItemCrate" => Some("wooden_crate"),
+        "CCitadel_BreakableProp" | "CBreakableProp" | "CBreakable" => Some("breakable"),
+        "CCitadelItemPickupRejuv" => Some("rejuvenator"),
+        "CCitadel_Pickup_Health" => Some("healing_snack"),
+        "CCitadel_Pickup_SoulBag" => Some("soul_bag"),
+        _ => None,
+    }
+}
+
+fn map_object_is_alive(kind: &str, life_state: Option<i64>, health: Option<i64>, max_health: Option<i64>) -> bool {
+    if life_state.is_some_and(|state| state != 0) {
+        return false;
+    }
+    let has_life_and_health = matches!(kind,
+        "trooper" | "neutral" | "guardian" | "walker" | "base_guardian" |
+        "shrine" | "patron" | "mid_boss" | "sinners_sacrifice");
+    if has_life_and_health
+        && max_health.is_some_and(|maximum| maximum > 0)
+        && health.is_some_and(|current| current <= 0)
+    {
+        return false;
+    }
+    true
 }
 
 #[tauri::command]
