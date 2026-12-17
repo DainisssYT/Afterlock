@@ -297,7 +297,7 @@ function showBusy(fileName: string): void {
   results.hidden = true;
   analysisState.hidden = false;
   byId<HTMLHeadingElement>("analysis-title").textContent = `Inspecting ${fileName}`;
-  analysisProgress.textContent = "Reading replay metadata and preloading player positions at up to 10 samples per second…";
+  analysisProgress.textContent = "Reading replay metadata and preloading player positions at up to 30 samples per second…";
   matchContext.textContent = "ANALYSING REPLAY";
   clearButton.disabled = true;
   setStatus("The replay is being inspected locally. Anonymous player samples stay on this computer.");
@@ -1372,7 +1372,7 @@ function renderReport(report: ReplayPreflightReport): void {
 
   byId<HTMLParagraphElement>("report-note").textContent =
     report.notes + " Entity fields are sampled every " + report.field_sample_interval +
-      " parser ticks. Player positions are sampled at approximately 10 Hz; map entities at approximately 5 Hz. " +
+      " parser ticks. Player positions are sampled at approximately 30 Hz; map entities (including troopers) at approximately 10 Hz. " +
       "This is a diagnostic inspector, not the final Stage 1 data record.";
   byId<HTMLSpanElement>("result-status").textContent = "SCAN COMPLETE";
 }
