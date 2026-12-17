@@ -485,6 +485,7 @@ function renderPlayerMapLegend(): void {
     { symbol: "●", label: "Trooper", colour: "#55C0D5" },
     { symbol: "G", label: "Guardian", colour: "#55C0D5" },
     { symbol: "W", label: "Walker", colour: "#E87569" },
+    { symbol: "C", label: "Neutral camp", colour: "#e7b95b" },
     { symbol: "S", label: "Shrine · Team A", colour: "#55C0D5" },
     { symbol: "S", label: "Shrine · Team B", colour: "#E87569" },
     { symbol: "U", label: "Urn / carrier", colour: "#ffda65" },
@@ -573,7 +574,7 @@ function collectStaticMapMarkers(
     if (!Array.isArray(position) || position.length < 2 ||
         !Number.isFinite(position[0]) || !Number.isFinite(position[1])) continue;
     markers.push({
-      kind: "neutral_camp",
+      kind: camp.kind?.toLowerCase() === "casino" ? "sinners_sacrifice" : "neutral_camp",
       x: position[0],
       y: position[1],
       z: Number.isFinite(position[2]) ? position[2] : 0,
@@ -683,6 +684,7 @@ function drawMapObjects(
       : marker.kind === "metal_crate" ? "#aebac4"
       : marker.kind === "golden_statue" ? "#f0c64c"
       : marker.kind.startsWith("urn_") ? "#f3c65a"
+      : marker.kind === "sinners_sacrifice" ? "#b28be8"
       : getMapTeamColour(marker.team);
     drawMapSymbol(context, point.x, point.y, marker.kind, colour);
     drawn += 1;
