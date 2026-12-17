@@ -83,7 +83,7 @@ fn inspect_replay_file(
         );
     }
 
-    let mut parser = Parser::from_file(replay_path)
+    let parser = Parser::from_file(replay_path)
         .map_err(|error| format!("Boon could not open this replay: {error}"))?;
 
     parser
