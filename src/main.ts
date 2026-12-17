@@ -477,6 +477,29 @@ function renderPlayerMapLegend(): void {
     empty.textContent = "No player slots detected";
     playerMapLegend.append(empty);
   }
+
+  const objectLegend = [
+    { symbol: "■", label: "Wood box", colour: "#ad835b" },
+    { symbol: "▦", label: "Metal box", colour: "#aebac4" },
+    { symbol: "◆", label: "Golden statue", colour: "#f0c64c" },
+    { symbol: "●", label: "Trooper", colour: "#55C0D5" },
+    { symbol: "G", label: "Guardian", colour: "#55C0D5" },
+    { symbol: "W", label: "Walker", colour: "#E87569" },
+    { symbol: "S", label: "Shrine", colour: "#55C0D5" },
+    { symbol: "U", label: "Urn / carrier", colour: "#ffda65" },
+    { symbol: "SS", label: "Sinner's Sacrifice", colour: "#b28be8" },
+  ];
+  for (const item of objectLegend) {
+    const entry = document.createElement("span");
+    entry.className = "player-map-legend-entry map-object-legend-entry";
+    const symbol = document.createElement("strong");
+    symbol.textContent = item.symbol;
+    symbol.style.color = item.colour;
+    const label = document.createElement("small");
+    label.textContent = item.label;
+    entry.append(symbol, label);
+    playerMapLegend.append(entry);
+  }
 }
 
 
