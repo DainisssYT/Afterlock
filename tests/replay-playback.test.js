@@ -47,6 +47,22 @@ test("player positions interpolate continuously between one-second samples", () 
   assert.deepEqual(interpolatePlayerPositions(samples, 1), samples[1].players);
 });
 
+test("player positions interpolate smoothly between denser 10 Hz samples", () => {
+  const samples = Array.from({ length: 11 }, (_, index) => ({
+    time_seconds: index / 10,
+    players: [{ slot: 2, x: index * 10, y: index * 5 }],
+  }));
+  assert.deepEqual(interpolatePlayerPositions(samples, 0.05), [
+    { slot: 2, x: 5, y: 2.5 },
+  ]);
+  assert.deepEqual(interpolatePlayerPositions(samples, 0.455), [
+    { slot: 2, x: 45.5, y: 22.75 },
+  ]);
+  assert.deepEqual(interpolatePlayerPositions(samples, 0.95), [
+    { slot: 2, x: 95, y: 47.5 },
+  ]);
+});
+
 test("playback speed scales replay seconds independently of display frames", () => {
   assert.equal(advanceReplayTime(10, 0.5, 2, 100), 11);
   assert.equal(advanceReplayTime(10, 0.5, 0.5, 100), 10.25);
