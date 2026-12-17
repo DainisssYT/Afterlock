@@ -1246,6 +1246,39 @@ td.class-name {
   font-variant-numeric: tabular-nums;
 }
 
+.map-layer-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 7px;
+  border: 1px solid rgba(68, 87, 105, 0.5);
+  border-radius: 7px;
+  background: rgba(15, 22, 30, 0.92);
+  pointer-events: auto;
+}
+
+.map-layer-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 5px;
+  border-radius: 4px;
+  background: rgba(37, 49, 61, 0.72);
+  color: #d7e1e9;
+  font-size: 8px;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.map-layer-controls input {
+  width: 11px;
+  height: 11px;
+  margin: 0;
+  accent-color: #e0b65f;
+}
+
 .player-map-footer {
   display: flex;
   align-items: flex-end;
@@ -1345,6 +1378,11 @@ td.class-name {
 
   .player-map-heading {
     flex-wrap: wrap;
+  }
+
+  .map-layer-controls {
+    order: 4;
+    width: 100%;
   }
 
   .player-map-footer {
