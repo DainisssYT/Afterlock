@@ -197,7 +197,7 @@ fn format_optional_metadata<T: ToString>(value: Option<T>) -> String {
         .unwrap_or_else(|| "UNKNOWN".to_string())
 }
 
-const PLAYER_SAMPLE_RATE_HZ: f64 = 10.0;
+const PLAYER_SAMPLE_RATE_HZ: f64 = 30.0;
 
 fn sample_interval_ticks(tick_interval_seconds: f64) -> i32 {
     if tick_interval_seconds.is_finite() && tick_interval_seconds > 0.0 {
@@ -220,7 +220,7 @@ fn has_fields(entity: &boon::Entity, keys: &[Option<u64>; 3]) -> bool {
     })
 }
 
-const MAP_OBJECT_SAMPLE_RATE_HZ: f64 = 5.0;
+const MAP_OBJECT_SAMPLE_RATE_HZ: f64 = 10.0;
 
 fn map_object_sample_interval_ticks(tick_interval_seconds: f64) -> i32 {
     if tick_interval_seconds.is_finite() && tick_interval_seconds > 0.0 {
@@ -773,7 +773,7 @@ fn inspect_replay_file(
         map_object_sample_interval_ticks: map_object_sample_interval,
         parse_duration_ms,
         notes: format!(
-            "This is a local parser inspection report. Player samples use anonymous slots and never include names or Steam IDs. Dynamic map samples include observed troopers, objectives, Urn pickups, Sinner's Sacrifice machines, pickups and breakables at approximately 5 Hz. Static props and interactables are loaded from versioned map assets. Urn carrier state is tracked from the golden-idol modifier catalog (available: {}). PVS-inactive entities are not treated as destroyed.",
+            "This is a local parser inspection report. Player samples use anonymous slots and never include names or Steam IDs. Dynamic map samples include observed troopers, objectives, Urn pickups, Sinner's Sacrifice machines, pickups and breakables at approximately 10 Hz. Static props and interactables are loaded from versioned map assets. Urn carrier state is tracked from the golden-idol modifier catalog (available: {}). PVS-inactive entities are not treated as destroyed.",
             urn_tracking_available
         ),
     })
@@ -792,11 +792,11 @@ mod tests {
     }
 
     #[test]
-    fn map_object_sample_interval_targets_five_samples_per_second() {
-        assert_eq!(map_object_sample_interval_ticks(1.0 / 64.0), 13);
-        assert_eq!(map_object_sample_interval_ticks(1.0 / 30.0), 6);
-        assert_eq!(map_object_sample_interval_ticks(1.0 / 60.0), 12);
-        assert_eq!(map_object_sample_interval_ticks(1.0 / 128.0), 26);
+    fn map_object_sample_interval_targets_ten_samples_per_second() {
+        assert_eq!(map_object_sample_interval_ticks(1.0 / 64.0), 6);
+        assert_eq!(map_object_sample_interval_ticks(1.0 / 30.0), 3);
+        assert_eq!(map_object_sample_interval_ticks(1.0 / 60.0), 6);
+        assert_eq!(map_object_sample_interval_ticks(1.0 / 128.0), 13);
     }
 
     #[test]
@@ -928,16 +928,16 @@ mod tests {
     }
 
     #[test]
-    fn player_sample_interval_targets_ten_samples_per_second() {
-        assert_eq!(sample_interval_ticks(1.0 / 64.0), 6);
-        assert_eq!(sample_interval_ticks(1.0 / 30.0), 3);
-        assert_eq!(sample_interval_ticks(1.0 / 60.0), 6);
-        assert_eq!(sample_interval_ticks(1.0 / 128.0), 13);
+    fn player_sample_interval_targets_thirty_samples_per_second() {
+        assert_eq!(sample_interval_ticks(1.0 / 64.0), 2);
+        assert_eq!(sample_interval_ticks(1.0 / 30.0), 1);
+        assert_eq!(sample_interval_ticks(1.0 / 60.0), 2);
+        assert_eq!(sample_interval_ticks(1.0 / 128.0), 4);
         assert_eq!(sample_interval_ticks(2.0), 1);
-        assert_eq!(sample_interval_ticks(0.0), 6);
-        assert_eq!(sample_interval_ticks(-0.1), 6);
-        assert_eq!(sample_interval_ticks(f64::NAN), 6);
-        assert_eq!(sample_interval_ticks(f64::INFINITY), 6);
+        assert_eq!(sample_interval_ticks(0.0), 2);
+        assert_eq!(sample_interval_ticks(-0.1), 2);
+        assert_eq!(sample_interval_ticks(f64::NAN), 2);
+        assert_eq!(sample_interval_ticks(f64::INFINITY), 2);
     }
 
     #[test]
