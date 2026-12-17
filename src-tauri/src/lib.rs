@@ -767,9 +767,14 @@ fn inspect_replay_file(
         field_sample_interval: FIELD_SAMPLE_INTERVAL,
         field_sample_count,
         player_snapshots,
+        map_object_snapshots,
+        urn_tracking_available,
+        map_object_sample_interval_ticks: map_object_sample_interval,
         parse_duration_ms,
-        notes: "This is a local parser inspection report. It returns anonymous player-slot samples                 with candidate hero/team/3D-position/health/life-state/currency values so they can be                 checked against the in-game replay. It never reads or returns player names or Steam IDs.                 The snapshots are diagnostic evidence, not an approved permanent gameplay data schema.                 A field must be compared with the game before it is treated as supported."
-            .to_string(),
+        notes: format!(
+            "This is a local parser inspection report. Player samples use anonymous slots and never include names or Steam IDs. Dynamic map samples include observed troopers, objectives, Urn pickups, Sinner's Sacrifice machines, pickups and breakables at approximately 5 Hz. Static props and interactables are loaded from versioned map assets. Urn carrier state is tracked from the golden-idol modifier catalog (available: {}). PVS-inactive entities are not treated as destroyed.",
+            urn_tracking_available
+        ),
     })
 }
 
