@@ -118,6 +118,7 @@ struct PlayerSample {
     hero_id: Option<i64>,
     x: Option<f32>,
     y: Option<f32>,
+    z: Option<f32>,
     health: Option<i64>,
     max_health: Option<i64>,
     life_state: Option<i64>,
@@ -467,12 +468,12 @@ fn inspect_replay_file(
                     if has_fields(player_pawn, &pawn_cell_keys)
                         && has_fields(player_pawn, &pawn_offset_keys)
                     {
-                        let [x, y, _z] = boon::world_position(
+                        let [x, y, z] = boon::world_position(
                             player_pawn,
                             pawn_cell_keys,
                             pawn_offset_keys,
                         );
-                        Some((x, y))
+                        Some((x, y, z))
                     } else {
                         None
                     }
@@ -486,8 +487,9 @@ fn inspect_replay_file(
                     slot,
                     team_num,
                     hero_id: optional_i64(controller, controller_hero_id_key),
-                    x: position.map(|xy| xy.0),
-                    y: position.map(|xy| xy.1),
+                    x: position.map(|xyz| xyz.0),
+                    y: position.map(|xyz| xyz.1),
+                    z: position.map(|xyz| xyz.2),
                     health: pawn.and_then(|p| optional_i64(p, pawn_health_key)),
                     max_health: pawn.and_then(|p| optional_i64(p, pawn_max_health_key)),
                     life_state: pawn.and_then(|p| optional_i64(p, pawn_life_state_key)),
@@ -572,7 +574,7 @@ fn inspect_replay_file(
         field_sample_count,
         player_snapshots,
         parse_duration_ms,
-        notes: "This is a local parser inspection report. It returns anonymous player-slot samples                 with candidate hero/team/position/health/life-state/currency values so they can be                 checked against the in-game replay. It never reads or returns player names or Steam IDs.                 The snapshots are diagnostic evidence, not an approved permanent gameplay data schema.                 A field must be compared with the game before it is treated as supported."
+        notes: "This is a local parser inspection report. It returns anonymous player-slot samples                 with candidate hero/team/3D-position/health/life-state/currency values so they can be                 checked against the in-game replay. It never reads or returns player names or Steam IDs.                 The snapshots are diagnostic evidence, not an approved permanent gameplay data schema.                 A field must be compared with the game before it is treated as supported."
             .to_string(),
     })
 }
