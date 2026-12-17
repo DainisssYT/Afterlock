@@ -4,6 +4,12 @@ A free desktop replay coach for Deadlock. Afterlock analyses a match locally usi
 
 The app is intended for Windows and Linux. It has no paid servers and does not upload replay files for local analysis.
 
+## Download
+
+[Download the latest Afterlock Windows installer](https://github.com/DainisssYT/Afterlock/releases/latest).
+
+The installer is published automatically when changes land on `main`. Download the `.exe` setup file from the latest release and run it to install Afterlock.
+
 AI was used in the development of this app.
 
 ## Current development status
