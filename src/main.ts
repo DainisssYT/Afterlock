@@ -45,12 +45,65 @@ interface PlayerSample {
   life_state: number | null;
   current_souls: number | null;
   spent_souls: number | null;
+  carrying_urn: boolean;
 }
 
 interface PlayerSnapshot {
   tick: number;
   time_seconds: number;
   players: PlayerSample[];
+}
+
+interface MapObjectSample {
+  entity_index: number;
+  entity_serial: number;
+  kind: string;
+  team_num: number | null;
+  x: number;
+  y: number;
+  z: number;
+  health: number | null;
+  max_health: number | null;
+}
+
+interface MapObjectSnapshot {
+  tick: number;
+  time_seconds: number;
+  objects: MapObjectSample[];
+}
+
+interface StaticMapEntity {
+  position: [number, number, number];
+  kind?: string | null;
+  team?: number | null;
+  target?: [number, number, number] | null;
+}
+
+interface DeadlockMapEntities {
+  base_sentries?: StaticMapEntity[] | null;
+  bells?: StaticMapEntity[] | null;
+  bounce_pads?: StaticMapEntity[] | null;
+  bridge_buffs?: StaticMapEntity[] | null;
+  climb_ropes?: StaticMapEntity[] | null;
+  cosmic_veils?: StaticMapEntity[] | null;
+  crates?: StaticMapEntity[] | null;
+  golden_statues?: StaticMapEntity[] | null;
+  healing_snacks?: StaticMapEntity[] | null;
+  shops?: StaticMapEntity[] | null;
+  soul_urn_pads?: StaticMapEntity[] | null;
+  soul_urn_spawns?: StaticMapEntity[] | null;
+  steam_vents?: StaticMapEntity[] | null;
+  teleporters?: StaticMapEntity[] | null;
+  tough_crates?: StaticMapEntity[] | null;
+  unstable_rifts?: StaticMapEntity[] | null;
+}
+
+interface StaticMapMarker {
+  kind: string;
+  x: number;
+  y: number;
+  z: number;
+  team: number | null;
 }
 
 interface ReplayPreflightReport {
@@ -65,6 +118,9 @@ interface ReplayPreflightReport {
   entity_fields: EntityFieldRow[];
   event_fields: EventFieldRow[];
   player_snapshots: PlayerSnapshot[];
+  map_object_snapshots: MapObjectSnapshot[];
+  urn_tracking_available: boolean;
+  map_object_sample_interval_ticks: number;
   tick_interval_seconds: number;
   field_sample_interval: number;
   field_sample_count: number;
@@ -80,6 +136,8 @@ interface ReplayProgress {
 
 interface DeadlockMapResponse {
   radius: number;
+  entities?: DeadlockMapEntities | null;
+  neutral_camps?: Array<{ position: [number, number, number]; size?: number | null }> | null;
   images: {
     minimap?: string;
     mid?: string;
@@ -159,6 +217,16 @@ const PLAYER_COLOURS = [
 
 let isBusy = false;
 let currentPlayerSnapshots: PlayerSnapshot[] = [];
+let currentMapObjectSnapshots: MapObjectSnapshot[] = [];
+let currentStaticMapMarkers: StaticMapMarker[] = [];
+let mapLayerVisibility = {
+  props: true,
+  troopers: true,
+  objectives: true,
+  urn: true,
+  sinners: true,
+  interactables: true,
+};
 let currentSnapshotIndex = 0;
 let mapTeamOrder: number[] = [];
 let currentReplayMapName = "";
