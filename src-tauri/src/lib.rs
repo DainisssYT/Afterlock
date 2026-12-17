@@ -172,11 +172,15 @@ fn format_optional_metadata<T: ToString>(value: Option<T>) -> String {
         .unwrap_or_else(|| "UNKNOWN".to_string())
 }
 
+const PLAYER_SAMPLE_RATE_HZ: f64 = 10.0;
+
 fn sample_interval_ticks(tick_interval_seconds: f64) -> i32 {
     if tick_interval_seconds.is_finite() && tick_interval_seconds > 0.0 {
-        (1.0 / tick_interval_seconds).round().max(1.0) as i32
+        (1.0 / (tick_interval_seconds * PLAYER_SAMPLE_RATE_HZ))
+            .round()
+            .max(1.0) as i32
     } else {
-        64
+        (64.0 / PLAYER_SAMPLE_RATE_HZ).round().max(1.0) as i32
     }
 }
 
@@ -685,15 +689,16 @@ mod tests {
     }
 
     #[test]
-    fn player_sample_interval_tracks_demo_tick_rate() {
-        assert_eq!(sample_interval_ticks(1.0 / 64.0), 64);
-        assert_eq!(sample_interval_ticks(1.0 / 30.0), 30);
-        assert_eq!(sample_interval_ticks(1.0 / 60.5), 61);
+    fn player_sample_interval_targets_ten_samples_per_second() {
+        assert_eq!(sample_interval_ticks(1.0 / 64.0), 6);
+        assert_eq!(sample_interval_ticks(1.0 / 30.0), 3);
+        assert_eq!(sample_interval_ticks(1.0 / 60.0), 6);
+        assert_eq!(sample_interval_ticks(1.0 / 128.0), 13);
         assert_eq!(sample_interval_ticks(2.0), 1);
-        assert_eq!(sample_interval_ticks(0.0), 64);
-        assert_eq!(sample_interval_ticks(-0.1), 64);
-        assert_eq!(sample_interval_ticks(f64::NAN), 64);
-        assert_eq!(sample_interval_ticks(f64::INFINITY), 64);
+        assert_eq!(sample_interval_ticks(0.0), 6);
+        assert_eq!(sample_interval_ticks(-0.1), 6);
+        assert_eq!(sample_interval_ticks(f64::NAN), 6);
+        assert_eq!(sample_interval_ticks(f64::INFINITY), 6);
     }
 
     #[test]
