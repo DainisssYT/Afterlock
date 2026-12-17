@@ -14,9 +14,9 @@ export interface ReplayMapObject {
   x: number;
   y: number;
   z: number;
-  team_num?: number | null;
-  health?: number | null;
-  max_health?: number | null;
+  team_num: number | null;
+  health: number | null;
+  max_health: number | null;
 }
 export interface TimedMapObjectSnapshot extends TimedReplaySnapshot {
   objects: readonly ReplayMapObject[];
