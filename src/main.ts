@@ -1317,7 +1317,6 @@ function clearReplay(): void {
   stopPlayback();
   currentPlayerSnapshots = [];
   currentMapObjectSnapshots = [];
-  currentStaticMapMarkers = [];
   currentSnapshotIndex = 0;
   invalidatePlayerTrailCache();
   mapLoadGeneration += 1;
