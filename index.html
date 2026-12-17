@@ -46,6 +46,21 @@
           <section class="map-shell" id="drop-target" aria-label="Replay drop area">
             <div class="map-grid" aria-hidden="true"></div>
             <div class="map-watermark" aria-hidden="true">AFTERLOCK</div>
+            <canvas id="player-map-canvas" class="player-map-canvas" hidden aria-label="Two-dimensional replay player coordinate map"></canvas>
+            <div class="player-map-overlay" id="player-map-overlay" hidden>
+              <div class="player-map-heading">
+                <div>
+                  <p class="eyebrow">LIVE PLAYER TRACE</p>
+                  <strong id="map-replay-id">REPLAY MAP</strong>
+                </div>
+                <span class="map-preview-badge">PROVISIONAL COORDINATE VIEW</span>
+                <span class="map-position-count" id="map-position-count">No player coordinates</span>
+              </div>
+              <div class="player-map-footer">
+                <div class="player-map-legend" id="player-map-legend" aria-label="Player marker legend"></div>
+                <p>Raw Source 2 world X/Y · not yet aligned to Deadlock map artwork. No static object layers yet.</p>
+              </div>
+            </div>
             <div class="drop-state" id="drop-state">
               <div class="drop-icon-wrap"><img id="route-icon" alt="" /></div>
               <p class="eyebrow">LOCAL REPLAY ANALYSIS</p>
@@ -143,8 +158,17 @@
                 <span class="count-pill" id="player-snapshot-count">0</span>
               </div>
               <div class="snapshot-controls">
+                <button class="button button-primary playback-button" id="player-play-toggle" type="button" disabled>▶ Play</button>
                 <span id="player-snapshot-time">No player samples</span>
                 <input id="player-snapshot-slider" type="range" min="0" max="0" value="0" disabled aria-label="Choose replay snapshot" />
+                <label class="playback-speed-label" for="player-playback-speed">Speed
+                  <select id="player-playback-speed" disabled>
+                    <option value="0.5">0.5×</option>
+                    <option value="1" selected>1×</option>
+                    <option value="2">2×</option>
+                    <option value="4">4×</option>
+                  </select>
+                </label>
                 <span id="player-snapshot-tick">—</span>
               </div>
               <div class="table-wrap snapshot-table-wrap">
@@ -199,10 +223,10 @@
       <footer class="bottom-bar">
         <div class="timeline-left">
           <span class="timeline-label">REPLAY TIMELINE</span>
-          <span class="timeline-muted">Disabled until player snapshots and their coordinate system are validated.</span>
+          <span class="timeline-muted">Scrub or play the sampled player positions above.</span>
         </div>
         <div class="timeline-track" aria-hidden="true"><span class="timeline-track-fill"></span></div>
-        <span class="timeline-time">00:00 <span>/</span> 00:00</span>
+        <span class="timeline-time" id="replay-timeline-time">00:00 / 00:00</span>
       </footer>
 
       <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -212,8 +236,8 @@
         <p class="eyebrow">STAGE 0 · LOCAL TEST</p>
         <h2>How to load a replay</h2>
         <p>Drag a Deadlock replay file from Windows Explorer or your Linux file manager and drop it anywhere inside the Afterlock window.</p>
-        <p>This build accepts uncompressed <code>.dem</code> files. It detects Zstandard-compressed files by their content signature but does not decompress them yet.</p>
-        <p class="dialog-note">The native Open-file picker and decompression library are deferred so we do not add dependencies without first checking the Stage 0 parser requirements.</p>
+        <p>Drop an uncompressed <code>.dem</code> replay into the window. After analysis, use the player scrubber or Play button to watch anonymous hero positions move over a two-dimensional coordinate view.</p>
+        <p class="dialog-note">This is a coordinate plot, not the finished Deadlock minimap. It uses raw replay X/Y values and auto-fits the sampled movement; the map transform and world-object layers still need validation.</p>
         <button class="button button-primary dialog-done" type="button" id="close-help">Got it</button>
       </dialog>
     </div>

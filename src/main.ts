@@ -93,12 +93,41 @@ const toast = byId<HTMLDivElement>("toast");
 const helpDialog = byId<HTMLDialogElement>("help-dialog");
 const playerSnapshotRows = byId<HTMLTableSectionElement>("player-snapshot-rows");
 const playerSnapshotSlider = byId<HTMLInputElement>("player-snapshot-slider");
+const playerMapCanvas = byId<HTMLCanvasElement>("player-map-canvas");
+const playerMapOverlay = byId<HTMLDivElement>("player-map-overlay");
+const playerMapLegend = byId<HTMLDivElement>("player-map-legend");
+const playToggle = byId<HTMLButtonElement>("player-play-toggle");
+const playbackSpeedSelect = byId<HTMLSelectElement>("player-playback-speed");
+const mapPositionCount = byId<HTMLSpanElement>("map-position-count");
+const timelineFill = document.querySelector<HTMLSpanElement>(".timeline-track-fill");
+const replayTimelineTime = byId<HTMLSpanElement>("replay-timeline-time");
 
 byId<HTMLImageElement>("info-icon").src = infoIcon;
 byId<HTMLImageElement>("route-icon").src = routeIcon;
 
+interface WorldBounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+const PLAYER_COLOURS = [
+  "#55C0D5", "#E87569", "#83C98D", "#E2B75F",
+  "#A58BE8", "#E18AC1", "#76A9E8", "#D38D5E",
+  "#63C4A5", "#C7A0E9", "#B6C96D", "#D77A9A",
+];
+
 let isBusy = false;
 let currentPlayerSnapshots: PlayerSnapshot[] = [];
+let currentSnapshotIndex = 0;
+let playerMapBounds: WorldBounds | null = null;
+let mapTeamOrder: number[] = [];
+let isPlaying = false;
+let playbackFrameHandle: number | undefined;
+let lastPlaybackFrameMs: number | undefined;
+let playbackElapsedSeconds = 0;
+let playbackSpeed = 1;
 let toastTimeout: number | undefined;
 
 function setStatus(message: string): void {
@@ -117,7 +146,10 @@ function showToast(message: string): void {
 }
 
 function showBusy(fileName: string): void {
+  stopPlayback();
   isBusy = true;
+  playerMapCanvas.hidden = true;
+  playerMapOverlay.hidden = true;
   dropState.hidden = true;
   results.hidden = true;
   analysisState.hidden = false;
@@ -130,6 +162,9 @@ function showBusy(fileName: string): void {
 
 function showError(message: string): void {
   isBusy = false;
+  stopPlayback();
+  playerMapCanvas.hidden = true;
+  playerMapOverlay.hidden = true;
   analysisState.hidden = true;
   dropState.hidden = false;
   matchContext.textContent = "REPLAY NOT LOADED";
@@ -240,9 +275,377 @@ function formatSampleValue(value: number | null, digits = 0): string {
   return value.toLocaleString(undefined, { maximumFractionDigits: digits });
 }
 
-function renderPlayerSnapshot(index: number): void {
+function hasWorldPosition(player: PlayerSample): boolean {
+  return player.x !== null && player.y !== null &&
+    Number.isFinite(player.x) && Number.isFinite(player.y);
+}
+
+function calculatePlayerMapBounds(snapshots: PlayerSnapshot[]): WorldBounds | null {
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+
+  for (const snapshot of snapshots) {
+    for (const player of snapshot.players) {
+      if (!hasWorldPosition(player)) continue;
+      minX = Math.min(minX, player.x as number);
+      maxX = Math.max(maxX, player.x as number);
+      minY = Math.min(minY, player.y as number);
+      maxY = Math.max(maxY, player.y as number);
+    }
+  }
+
+  if (!Number.isFinite(minX) || !Number.isFinite(maxX) ||
+      !Number.isFinite(minY) || !Number.isFinite(maxY)) {
+    return null;
+  }
+
+  // Keep the frame stable for the whole replay: scrubbing never recentres the view.
+  const spanX = Math.max(maxX - minX, 100);
+  const spanY = Math.max(maxY - minY, 100);
+  const padX = spanX * 0.08;
+  const padY = spanY * 0.08;
+  return {
+    minX: minX - padX,
+    maxX: maxX + padX,
+    minY: minY - padY,
+    maxY: maxY + padY,
+  };
+}
+
+function niceGridStep(range: number): number {
+  const rough = Math.max(range / 8, 1);
+  const power = Math.pow(10, Math.floor(Math.log10(rough)));
+  const scaled = rough / power;
+  const unit = scaled <= 1 ? 1 : scaled <= 2 ? 2 : scaled <= 5 ? 5 : 10;
+  return unit * power;
+}
+
+function formatReplayClock(seconds: number): string {
+  const safe = Math.max(0, seconds);
+  const minutes = Math.floor(safe / 60);
+  const wholeSeconds = Math.floor(safe % 60);
+  const tenths = Math.floor((safe - Math.floor(safe)) * 10);
+  return String(minutes).padStart(2, "0") + ":" +
+    String(wholeSeconds).padStart(2, "0") + "." + String(tenths);
+}
+
+function renderPlayerMapLegend(): void {
+  playerMapLegend.replaceChildren();
+  const firstSeenBySlot = new Map<number, number | null>();
+
+  for (const snapshot of currentPlayerSnapshots) {
+    for (const player of snapshot.players) {
+      if (!firstSeenBySlot.has(player.slot)) {
+        firstSeenBySlot.set(player.slot, player.team_num);
+      }
+    }
+  }
+
+  const slots = [...firstSeenBySlot.keys()].sort((a, b) => a - b);
+  for (const slot of slots) {
+    const entry = document.createElement("span");
+    entry.className = "player-map-legend-entry";
+
+    const swatch = document.createElement("i");
+    swatch.className = "player-map-legend-swatch";
+    swatch.style.backgroundColor = PLAYER_COLOURS[slot % PLAYER_COLOURS.length];
+
+    const name = document.createElement("strong");
+    name.textContent = "P" + (slot + 1);
+
+    const team = document.createElement("small");
+    const teamNumber = firstSeenBySlot.get(slot);
+    team.textContent = teamNumber === null || teamNumber === undefined
+      ? "Team —"
+      : "Team " + teamNumber;
+
+    entry.append(swatch, name, team);
+    playerMapLegend.append(entry);
+  }
+
+  if (slots.length === 0) {
+    const empty = document.createElement("span");
+    empty.className = "player-map-legend-empty";
+    empty.textContent = "No player slots detected";
+    playerMapLegend.append(empty);
+  }
+}
+
+function renderPlayerMap(index: number): void {
+  const rect = playerMapCanvas.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  const pixelWidth = Math.round(rect.width * pixelRatio);
+  const pixelHeight = Math.round(rect.height * pixelRatio);
+  if (playerMapCanvas.width !== pixelWidth || playerMapCanvas.height !== pixelHeight) {
+    playerMapCanvas.width = pixelWidth;
+    playerMapCanvas.height = pixelHeight;
+  }
+
+  const context = playerMapCanvas.getContext("2d");
+  if (!context) return;
+  context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+
+  const width = rect.width;
+  const height = rect.height;
+  context.clearRect(0, 0, width, height);
+
+  const background = context.createLinearGradient(0, 0, width, height);
+  background.addColorStop(0, "#111b25");
+  background.addColorStop(1, "#0e151d");
+  context.fillStyle = background;
+  context.fillRect(0, 0, width, height);
+
   const snapshot = currentPlayerSnapshots[index];
+  const visiblePlayers = snapshot
+    ? snapshot.players.filter(hasWorldPosition)
+    : [];
+  mapPositionCount.textContent = visiblePlayers.length + " / 12 positions";
+
+  if (!playerMapBounds) {
+    context.fillStyle = "#94a4b3";
+    context.font = "600 14px Inter, sans-serif";
+    context.textAlign = "center";
+    context.fillText(
+      "No decoded player coordinates in this replay",
+      width / 2,
+      height / 2,
+    );
+    return;
+  }
+
+  const bounds = playerMapBounds;
+  const spanX = Math.max(bounds.maxX - bounds.minX, 1);
+  const spanY = Math.max(bounds.maxY - bounds.minY, 1);
+  const padding = { left: 66, right: 28, top: 62, bottom: 56 };
+  const plotWidth = Math.max(width - padding.left - padding.right, 20);
+  const plotHeight = Math.max(height - padding.top - padding.bottom, 20);
+  const scale = Math.min(plotWidth / spanX, plotHeight / spanY);
+  const centerX = (bounds.minX + bounds.maxX) / 2;
+  const centerY = (bounds.minY + bounds.maxY) / 2;
+  const plotCenterX = padding.left + plotWidth / 2;
+  const plotCenterY = padding.top + plotHeight / 2;
+
+  const project = (x: number, y: number): { x: number; y: number } => ({
+    x: plotCenterX + (x - centerX) * scale,
+    y: plotCenterY - (y - centerY) * scale,
+  });
+
+  // Coordinate grid and numeric ticks use the replay's raw world units.
+  const xStep = niceGridStep(spanX);
+  const yStep = niceGridStep(spanY);
+  context.lineWidth = 1;
+  context.font = "10px Inter, sans-serif";
+  context.fillStyle = "#718293";
+
+  for (let x = Math.ceil(bounds.minX / xStep) * xStep; x <= bounds.maxX; x += xStep) {
+    const point = project(x, centerY);
+    context.strokeStyle = "#263542";
+    context.beginPath();
+    context.moveTo(point.x, padding.top);
+    context.lineTo(point.x, height - padding.bottom);
+    context.stroke();
+    context.textAlign = "center";
+    context.fillText(Math.round(x).toLocaleString(), point.x, height - 31);
+  }
+
+  for (let y = Math.ceil(bounds.minY / yStep) * yStep; y <= bounds.maxY; y += yStep) {
+    const point = project(centerX, y);
+    context.strokeStyle = "#263542";
+    context.beginPath();
+    context.moveTo(padding.left, point.y);
+    context.lineTo(width - padding.right, point.y);
+    context.stroke();
+    context.textAlign = "right";
+    context.fillText(Math.round(y).toLocaleString(), padding.left - 10, point.y + 3);
+  }
+
+  context.fillStyle = "#8294a5";
+  context.font = "700 9px Inter, sans-serif";
+  context.textAlign = "left";
+  context.fillText("WORLD Y ↑", 18, 30);
+  context.textAlign = "right";
+  context.fillText("WORLD X →", width - 18, height - 12);
+
+  // Draw only the path up to the selected time; future movement is not shown.
+  const trails = new Map<number, Array<{ x: number; y: number; time: number }>>();
+  for (let snapshotIndex = 0; snapshotIndex <= index; snapshotIndex += 1) {
+    const sample = currentPlayerSnapshots[snapshotIndex];
+    for (const player of sample.players) {
+      if (!hasWorldPosition(player)) continue;
+      const trail = trails.get(player.slot) ?? [];
+      trail.push({
+        x: player.x as number,
+        y: player.y as number,
+        time: sample.time_seconds,
+      });
+      trails.set(player.slot, trail);
+    }
+  }
+
+  for (const [slot, points] of trails) {
+    if (points.length < 2) continue;
+    context.strokeStyle = PLAYER_COLOURS[slot % PLAYER_COLOURS.length];
+    context.globalAlpha = 0.4;
+    context.lineWidth = 2;
+    context.lineCap = "round";
+    context.lineJoin = "round";
+    context.beginPath();
+    let penDown = false;
+    let previousTime = 0;
+
+    for (const point of points) {
+      const projected = project(point.x, point.y);
+      if (!penDown || point.time - previousTime > 3.5) {
+        context.moveTo(projected.x, projected.y);
+      } else {
+        context.lineTo(projected.x, projected.y);
+      }
+      penDown = true;
+      previousTime = point.time;
+    }
+    context.stroke();
+    context.globalAlpha = 1;
+  }
+
+  const currentPlayers = snapshot?.players.filter(hasWorldPosition) ?? [];
+  const teamShape = (teamNumber: number | null): number =>
+    teamNumber === null ? -1 : mapTeamOrder.indexOf(teamNumber);
+
+  for (const player of currentPlayers) {
+    const point = project(player.x as number, player.y as number);
+    const colour = PLAYER_COLOURS[player.slot % PLAYER_COLOURS.length];
+    const shape = teamShape(player.team_num);
+    context.save();
+    context.translate(point.x, point.y);
+    context.shadowColor = colour;
+    context.shadowBlur = 13;
+    context.fillStyle = colour;
+    context.strokeStyle = "#081018";
+    context.lineWidth = 2.5;
+    context.beginPath();
+
+    if (shape === 1) {
+      context.moveTo(0, -9);
+      context.lineTo(9, 0);
+      context.lineTo(0, 9);
+      context.lineTo(-9, 0);
+      context.closePath();
+    } else if (shape > 1) {
+      context.moveTo(0, -10);
+      context.lineTo(9, 8);
+      context.lineTo(-9, 8);
+      context.closePath();
+    } else {
+      context.arc(0, 0, 7.5, 0, Math.PI * 2);
+    }
+
+    context.fill();
+    context.shadowBlur = 0;
+    context.stroke();
+    context.fillStyle = "#E8EDF2";
+    context.font = "700 11px Inter, sans-serif";
+    context.textAlign = "left";
+    context.fillText("P" + (player.slot + 1), 12, -9);
+    context.restore();
+  }
+
+  if (currentPlayers.length === 0) {
+    context.fillStyle = "rgba(12, 19, 27, 0.78)";
+    context.fillRect(padding.left + 12, padding.top + 12, 264, 44);
+    context.fillStyle = "#9aa9b7";
+    context.font = "600 11px Inter, sans-serif";
+    context.textAlign = "left";
+    context.fillText("No active player coordinates at this timestamp", padding.left + 24, padding.top + 39);
+  }
+}
+
+function updateReplayTimeline(index: number): void {
+  const total = currentPlayerSnapshots.length;
+  const snapshot = total > 0 ? currentPlayerSnapshots[index] : undefined;
+  const finalTime = total > 0 ? currentPlayerSnapshots[total - 1].time_seconds : 0;
+  const currentTime = snapshot?.time_seconds ?? 0;
+  const progress = total > 1 ? (index / (total - 1)) * 100 : 0;
+
+  if (timelineFill) timelineFill.style.width = progress + "%";
+  replayTimelineTime.textContent =
+    formatReplayClock(currentTime) + " / " + formatReplayClock(finalTime);
+}
+
+function updatePlaybackButton(): void {
+  playToggle.textContent = isPlaying ? "Ⅱ Pause" : "▶ Play";
+  playToggle.disabled = currentPlayerSnapshots.length < 2;
+  playbackSpeedSelect.disabled = currentPlayerSnapshots.length < 2;
+}
+
+function stopPlayback(): void {
+  isPlaying = false;
+  if (playbackFrameHandle !== undefined) {
+    window.cancelAnimationFrame(playbackFrameHandle);
+    playbackFrameHandle = undefined;
+  }
+  lastPlaybackFrameMs = undefined;
+  updatePlaybackButton();
+}
+
+function advancePlaybackFrame(nowMs: number): void {
+  if (!isPlaying) return;
+
+  if (lastPlaybackFrameMs === undefined) {
+    lastPlaybackFrameMs = nowMs;
+  } else {
+    const elapsed = Math.min((nowMs - lastPlaybackFrameMs) / 1000, 0.25);
+    playbackElapsedSeconds += elapsed * playbackSpeed;
+    lastPlaybackFrameMs = nowMs;
+  }
+
+  let nextIndex = currentSnapshotIndex;
+  while (
+    nextIndex + 1 < currentPlayerSnapshots.length &&
+    currentPlayerSnapshots[nextIndex + 1].time_seconds <= playbackElapsedSeconds
+  ) {
+    nextIndex += 1;
+  }
+
+  if (nextIndex !== currentSnapshotIndex) {
+    renderPlayerSnapshot(nextIndex, true);
+  }
+
+  if (nextIndex >= currentPlayerSnapshots.length - 1) {
+    stopPlayback();
+    return;
+  }
+
+  playbackFrameHandle = window.requestAnimationFrame(advancePlaybackFrame);
+}
+
+function startPlayback(): void {
+  if (currentPlayerSnapshots.length < 2) return;
+  if (currentSnapshotIndex >= currentPlayerSnapshots.length - 1) {
+    renderPlayerSnapshot(0);
+  }
+
+  isPlaying = true;
+  playbackElapsedSeconds =
+    currentPlayerSnapshots[currentSnapshotIndex]?.time_seconds ?? 0;
+  lastPlaybackFrameMs = undefined;
+  updatePlaybackButton();
+  playbackFrameHandle = window.requestAnimationFrame(advancePlaybackFrame);
+}
+
+function renderPlayerSnapshot(index: number, keepPlaybackClock = false): void {
   playerSnapshotRows.replaceChildren();
+  const lastIndex = Math.max(0, currentPlayerSnapshots.length - 1);
+  currentSnapshotIndex = Math.max(0, Math.min(index, lastIndex));
+  const snapshot = currentPlayerSnapshots[currentSnapshotIndex];
+  playerSnapshotSlider.value = String(currentSnapshotIndex);
+
+  if (!keepPlaybackClock) {
+    playbackElapsedSeconds = snapshot?.time_seconds ?? 0;
+  }
 
   if (!snapshot) {
     byId<HTMLSpanElement>("player-snapshot-time").textContent = "No player samples";
@@ -254,11 +657,14 @@ function renderPlayerSnapshot(index: number): void {
     cell.textContent = "No player controller / pawn samples were found in this replay.";
     row.append(cell);
     playerSnapshotRows.append(row);
+    renderPlayerMap(0);
+    updateReplayTimeline(0);
+    updatePlaybackButton();
     return;
   }
 
   byId<HTMLSpanElement>("player-snapshot-time").textContent =
-    "Match time " + formatSampleValue(snapshot.time_seconds, 1) + "s";
+    "Match time " + formatReplayClock(snapshot.time_seconds);
   byId<HTMLSpanElement>("player-snapshot-tick").textContent =
     "Tick " + snapshot.tick.toLocaleString();
 
@@ -284,6 +690,10 @@ function renderPlayerSnapshot(index: number): void {
     }
     playerSnapshotRows.append(row);
   }
+
+  renderPlayerMap(currentSnapshotIndex);
+  updateReplayTimeline(currentSnapshotIndex);
+  updatePlaybackButton();
 }
 
 function renderReport(report: ReplayPreflightReport): void {
@@ -344,12 +754,29 @@ function renderReport(report: ReplayPreflightReport): void {
   );
 
   currentPlayerSnapshots = report.player_snapshots;
+  currentSnapshotIndex = 0;
+  playerMapBounds = calculatePlayerMapBounds(currentPlayerSnapshots);
+  mapTeamOrder = [...new Set(
+    currentPlayerSnapshots.flatMap((snapshot) =>
+      snapshot.players
+        .map((player) => player.team_num)
+        .filter((team): team is number => team !== null),
+    ),
+  )].sort((a, b) => a - b);
+  playerMapCanvas.hidden = false;
+  playerMapOverlay.hidden = false;
+  byId<HTMLSpanElement>("map-replay-id").textContent =
+    "MAP " + (report.map_name || "UNKNOWN") + " · BUILD " + (report.build_number || "UNKNOWN");
+  renderPlayerMapLegend();
+
   playerSnapshotSlider.min = "0";
   playerSnapshotSlider.max = String(Math.max(0, currentPlayerSnapshots.length - 1));
   playerSnapshotSlider.value = "0";
   playerSnapshotSlider.disabled = currentPlayerSnapshots.length === 0;
   byId<HTMLSpanElement>("player-snapshot-count").textContent =
     currentPlayerSnapshots.length.toLocaleString();
+  playToggle.disabled = currentPlayerSnapshots.length < 2;
+  playbackSpeedSelect.disabled = currentPlayerSnapshots.length < 2;
   renderPlayerSnapshot(0);
 
   const metadataState = document.querySelector<HTMLElement>("#check-metadata .state");
@@ -392,7 +819,15 @@ async function inspectReplay(path: string): Promise<void> {
 function clearReplay(): void {
   if (isBusy) return;
 
+  stopPlayback();
   currentPlayerSnapshots = [];
+  currentSnapshotIndex = 0;
+  playerMapBounds = null;
+  mapTeamOrder = [];
+  playerMapCanvas.hidden = true;
+  playerMapOverlay.hidden = true;
+  playerMapLegend.replaceChildren();
+  mapPositionCount.textContent = "No player coordinates";
   playerSnapshotSlider.value = "0";
   playerSnapshotSlider.min = "0";
   playerSnapshotSlider.max = "0";
@@ -404,6 +839,8 @@ function clearReplay(): void {
   clearButton.disabled = true;
   matchContext.textContent = "NO REPLAY LOADED";
   setStatus("Waiting for a replay file.");
+  if (timelineFill) timelineFill.style.width = "0%";
+  replayTimelineTime.textContent = "00:00.0 / 00:00.0";
   byId<HTMLTableSectionElement>("entity-class-rows").replaceChildren();
   byId<HTMLTableSectionElement>("game-event-rows").replaceChildren();
   byId<HTMLTableSectionElement>("entity-field-rows").replaceChildren();
@@ -417,7 +854,24 @@ function clearReplay(): void {
 }
 
 playerSnapshotSlider.addEventListener("input", () => {
+  stopPlayback();
   renderPlayerSnapshot(Number(playerSnapshotSlider.value));
+});
+
+playToggle.addEventListener("click", () => {
+  if (isPlaying) {
+    stopPlayback();
+  } else {
+    startPlayback();
+  }
+});
+
+playbackSpeedSelect.addEventListener("change", () => {
+  playbackSpeed = Number(playbackSpeedSelect.value) || 1;
+});
+
+window.addEventListener("resize", () => {
+  if (!playerMapCanvas.hidden) renderPlayerMap(currentSnapshotIndex);
 });
 
 byId<HTMLButtonElement>("how-to-load").addEventListener("click", () => {

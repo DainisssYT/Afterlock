@@ -4,6 +4,8 @@
 
 ## What is implemented
 
+- A provisional 2D player-coordinate preview driven by the anonymous player snapshots: per-player markers, past trails, a replay-time scrubber, and play/pause with 0.5×/1×/2×/4× speed. The coordinate frame is fitted once to all valid positions in the replay so it stays stable while scrubbing. This is a raw world-coordinate plot, not the Deadlock minimap and not a validated map transform.
+
 - Tauri v2 desktop shell with a TypeScript/Vite frontend.
 - Native Tauri file-drop handling.
 - Boon Rust parser pinned to boon-deadlock 0.20.0.
