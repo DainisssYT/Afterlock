@@ -165,9 +165,10 @@ struct ReplayProgress {
     player_snapshot_count: u64,
 }
 
-fn normalize_replay_map_name(map_name: Option<String>) -> String {
-    map_name
-        .filter(|name| !name.trim().is_empty())
+fn format_optional_metadata<T: ToString>(value: Option<T>) -> String {
+    value
+        .map(|item| item.to_string())
+        .filter(|text| !text.trim().is_empty())
         .unwrap_or_else(|| "UNKNOWN".to_string())
 }
 
@@ -275,12 +276,12 @@ fn inspect_replay_file(
     let map_name = {
         let header = parser.file_header()
             .map_err(|error| format!("Could not read replay metadata: {error}"))?;
-        normalize_replay_map_name(header.map_name)
+        format_optional_metadata(header.map_name)
     };
     let build_number = {
         let header = parser.file_header()
             .map_err(|error| format!("Could not read replay metadata: {error}"))?;
-        format!("{:?}", header.build_num)
+        format_optional_metadata(header.build_num)
     };
     let info = parser.file_info()
         .map_err(|error| format!("Could not read replay information: {error}"))?;
@@ -577,16 +578,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn replay_map_name_is_serialized_as_plain_name_not_option_debug_text() {
-        assert_eq!(
-            normalize_replay_map_name(Some("start".to_string())),
-            "start"
-        );
-        assert_eq!(normalize_replay_map_name(None), "UNKNOWN");
-        assert_eq!(
-            normalize_replay_map_name(Some("   ".to_string())),
-            "UNKNOWN"
-        );
+    fn optional_replay_metadata_is_serialized_without_option_debug_text() {
+        assert_eq!(format_optional_metadata(Some("start")), "start");
+        assert_eq!(format_optional_metadata(Some(10932)), "10932");
+        assert_eq!(format_optional_metadata::<String>(None), "UNKNOWN");
+        assert_eq!(format_optional_metadata(Some("   ")), "UNKNOWN");
     }
 
     #[test]
