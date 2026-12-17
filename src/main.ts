@@ -106,6 +106,15 @@ interface StaticMapMarker {
   team: number | null;
 }
 
+interface StaticNeutralCamp {
+  name: string;
+  kind: string;
+  position: [number, number, number];
+  left_relative: number;
+  top_relative: number;
+  icon: string;
+}
+
 interface ReplayPreflightReport {
   file_name: string;
   map_name: string;
@@ -137,7 +146,7 @@ interface ReplayProgress {
 interface DeadlockMapResponse {
   radius: number;
   entities?: DeadlockMapEntities | null;
-  neutral_camps?: Array<{ position: [number, number, number]; size?: number | null }> | null;
+  neutral_camps?: StaticNeutralCamp[] | null;
   images: {
     minimap?: string;
     mid?: string;
@@ -462,7 +471,10 @@ function renderPlayerMapLegend(): void {
 }
 
 
-function collectStaticMapMarkers(entities: DeadlockMapEntities | null | undefined): StaticMapMarker[] {
+function collectStaticMapMarkers(
+  entities: DeadlockMapEntities | null | undefined,
+  neutralCamps: StaticNeutralCamp[] | null | undefined,
+): StaticMapMarker[] {
   if (!entities) return [];
   const markers: StaticMapMarker[] = [];
   const categories: Array<[keyof DeadlockMapEntities, string]> = [
@@ -500,6 +512,18 @@ function collectStaticMapMarkers(entities: DeadlockMapEntities | null | undefine
       });
     }
   }
+  for (const camp of neutralCamps ?? []) {
+    const position = camp?.position;
+    if (!Array.isArray(position) || position.length < 2 ||
+        !Number.isFinite(position[0]) || !Number.isFinite(position[1])) continue;
+    markers.push({
+      kind: "neutral_camp",
+      x: position[0],
+      y: position[1],
+      z: Number.isFinite(position[2]) ? position[2] : 0,
+      team: null,
+    });
+  }
   return markers;
 }
 
@@ -507,7 +531,7 @@ function isMapLayerEnabled(kind: string): boolean {
   if (["wooden_crate", "metal_crate", "golden_statue", "breakable", "healing_snack", "soul_bag", "rejuvenator"].includes(kind)) {
     return mapLayerVisibility.props;
   }
-  if (kind === "trooper" || kind === "neutral") return mapLayerVisibility.troopers;
+  if (kind === "trooper" || kind === "neutral" || kind === "neutral_camp") return mapLayerVisibility.troopers;
   if (["guardian", "walker", "base_guardian", "shrine", "patron", "mid_boss"].includes(kind)) {
     return mapLayerVisibility.objectives;
   }
@@ -593,6 +617,7 @@ function drawMapSymbol(
     const labels: Record<string, string> = {
       guardian: "G", walker: "W", base_guardian: "BG", shrine: "S",
       patron: "P", mid_boss: "MB", urn: "U", sinners_sacrifice: "SS",
+      neutral_camp: "C",
       urn_pad: "UP", urn_spawn: "U", rejuvenator: "R", healing_snack: "+",
       soul_bag: "$", shop: "SH", base_sentry: "BS", bell: "B",
       bounce_pad: "↗", bridge_buff: "BB", climb_rope: "CR",
@@ -752,7 +777,7 @@ async function loadDeadlockMapAssets(): Promise<void> {
     }
 
     const images = data.images;
-    currentStaticMapMarkers = collectStaticMapMarkers(data.entities);
+    currentStaticMapMarkers = collectStaticMapMarkers(data.entities, data.neutral_camps);
     const baseUrl = getTrustedMapImageUrl(images?.mid) ?? getTrustedMapImageUrl(images?.minimap);
     if (!baseUrl) throw new Error("The map service did not provide a trusted top-down map layer.");
 
