@@ -18,7 +18,7 @@
   - Counts raw event names and reports event counts.
   - Streams entity snapshots and reports peak **active** entity counts by class.
   - Every 256 parser snapshots, samples currently active entities of relevant classes and resolves their decoded field paths and primitive value types using the class serializer.
-- Samples anonymous player controller slots at approximately 10 Hz (replay tick-rate adapted), following hero-pawn/pawn handles and exposing candidate team, hero ID, position, health, life-state, current-currency and spent-currency values in a local scrubber. The full sampled replay timeline is preloaded into memory before playback.
+- Samples anonymous player controller slots at approximately 10 Hz (replay tick-rate adapted), following hero-pawn/pawn handles and exposing candidate team, hero ID, full 3D world position (X/Y/Z), health, life-state, current-currency and spent-currency values in a local scrubber. Z is now retained for future height-aware rendering, but its ground-level reference and underground thresholds are not yet validated. The full sampled replay timeline is preloaded into memory before playback.
 - Computes player sample times from the replay playback duration/tick count; positions combine Source 2 cell coordinates with in-cell offsets using Boon's world-position helper. Map markers interpolate between these denser samples; movement trails are incrementally cached so playback does not rebuild the entire history every display frame.
   - Unions legacy game-event key names without returning event values.
   - Emits progress updates.
@@ -77,7 +77,7 @@ The distinct-entity count means: unique entity slot + serial pairs where that fi
 
 1. Run the new build on the supplied replay from the local desktop app.
 2. Review the entity field inventory for player pawns/controllers, troopers, crates, breakables, health snacks, camps and objectives. The report lists paths and types but no raw values.
-3. Identify the exact cell + offset fields for player world positions. Boon provides a helper that combines these coordinate components; do not use offset fields alone.
+3. Identify the exact cell + offset fields for player world positions. Boon provides a helper that combines these coordinate components; do not use offset fields alone. Compare Z values for players on trooper lanes, elevated walkways and underground sections to establish a trustworthy local ground-height reference before using Z to toggle tunnel artwork or scale markers.
 4. Identify and validate team, hero, health, max health, alive state, souls and unspent souls.
 5. Confirm whether breakables are represented while intact, or whether the app needs a static position list per map version.
 6. Cross-check ten values at known moments against the in-game replay. Record timestamp, field, parser value, in-game value and pass/fail in a local test note. Keep the report private and do not commit player-identifying values.
