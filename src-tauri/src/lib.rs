@@ -791,6 +791,36 @@ mod tests {
     }
 
     #[test]
+    fn map_object_sample_interval_targets_five_samples_per_second() {
+        assert_eq!(map_object_sample_interval_ticks(1.0 / 64.0), 13);
+        assert_eq!(map_object_sample_interval_ticks(1.0 / 30.0), 6);
+        assert_eq!(map_object_sample_interval_ticks(1.0 / 60.0), 12);
+        assert_eq!(map_object_sample_interval_ticks(1.0 / 128.0), 26);
+    }
+
+    #[test]
+    fn map_object_classes_cover_requested_live_entities() {
+        for (class_name, expected) in [
+            ("CNPC_Trooper", "trooper"),
+            ("CNPC_TrooperBoss", "guardian"),
+            ("CNPC_Boss_Tier2", "walker"),
+            ("CCitadel_Destroyable_Building", "shrine"),
+            ("CCitadelItemPickupIdol", "urn"),
+            ("CNPC_Neutral_SinnersSacrifice", "sinners_sacrifice"),
+        ] {
+            assert_eq!(map_object_kind(class_name), Some(expected));
+        }
+    }
+
+    #[test]
+    fn dead_or_life_state_entities_are_not_plotted_as_live_units() {
+        assert!(!map_object_is_alive("trooper", Some(1), Some(100), Some(100)));
+        assert!(!map_object_is_alive("guardian", Some(0), Some(0), Some(100)));
+        assert!(map_object_is_alive("guardian", Some(0), Some(20), Some(100)));
+        assert!(map_object_is_alive("breakable", None, None, None));
+    }
+
+    #[test]
     fn game_rules_entities_are_included_in_schema_inventory() {
         assert!(is_relevant_class("CCitadelGameRules"));
     }
