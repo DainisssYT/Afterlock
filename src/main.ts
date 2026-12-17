@@ -514,11 +514,11 @@ function collectStaticObjectiveMarkers(
     if (!Number.isFinite(position?.left_relative) || !Number.isFinite(position?.top_relative)) continue;
     const name = key.toLowerCase();
     const tier = name.match(/tier([123])/);
-    const kind = name.includes("shrine") || tier?.[1] === "3" ? "shrine"
+    const kind = name.includes("patron") || name.includes("core") ? "patron"
+      : name.includes("mid_boss") || name.includes("midboss") ? "mid_boss"
+      : name.includes("shrine") || tier?.[1] === "3" ? "shrine"
       : name.includes("walker") || tier?.[1] === "2" ? "walker"
       : name.includes("guardian") || tier?.[1] === "1" ? "guardian"
-      : name.includes("patron") || name.includes("core") ? "patron"
-      : name.includes("mid_boss") || name.includes("midboss") ? "mid_boss"
       : "objective";
     const teamMatch = name.match(/team([0-9]+)/);
     markers.push({
