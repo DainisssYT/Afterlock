@@ -1,33 +1,45 @@
-# Stage 0 — player coordinate preview
+# Stage 0 — top-down Deadlock map preview
 
-The desktop app has a provisional 2D view driven by anonymous player snapshots sampled approximately once per second from the replay parser. Playback therefore follows the sampled positions, not every original demo tick.
+After replay parsing, Afterlock displays the Deadlock map as a top-down 2D image and overlays anonymous player positions and their past sampled trails. Playback is driven by the existing player snapshots (approximately one sample per second), not every replay tick.
+
+## Map artwork and versioning
+
+- The image layers are fetched at runtime from the community Deadlock API: https://api.deadlock-api.com/docs.
+- The API returns the game map image layers and the minimap radius. The current supported Midtown layers are composited in the documented order: base street layer, mid-tunnel overlay, then rat-tunnel overlay.
+- The images are not copied into the repository or installer. This avoids re-hosting Valve-derived image files in the project, but the third-party service and its redistribution terms still need review before a public release.
+- The UI displays the API's selected client asset version separately from the replay's internal `build_num`. Those version fields are not interchangeable, and this preview does not claim the map asset is the exact historical client version of the replay.
+- The replay file and player snapshots are never sent to the map service. Only a client-version list/map-asset request is made.
+
+## World-to-map transform
+
+The map service's game-derived minimap transform for radius `R` is:
+
+```text
+left = (worldX + R) / (2 * R)
+top  = (R - worldY) / (2 * R)
+```
+
+For current Midtown map assets, the source defines `R = 10752`. This preserves axis orientation: positive world X moves right, positive world Y moves up (toward the top of the image). The app uses the radius returned by the API rather than hard-coding it. Sample positions outside the returned map bounds are not drawn at the nearest edge.
+
+The transform has built-in sanity checks for the centre and the north-west/south-east map corners. These checks verify the formula, not that replay positions match five in-game reference positions.
 
 ## What the view does
 
-- Fits a stable X/Y coordinate plane to all valid player positions in the loaded replay. The frame does not recenter when the user scrubs.
-- Draws a distinct marker for each detected anonymous player slot (P1–P12).
-- Draws the sampled movement trail only up to the selected replay time. It does not show future positions.
-- Uses a different marker shape for each observed numeric team number, while retaining a per-player colour and P-number label.
-- Lets the user scrub the sampled timeline or play it at 0.5×, 1×, 2×, or 4×. The table and map are updated from the same selected snapshot.
-- Shows the raw coordinate tick labels and the replay map/build metadata.
+- Fits the actual map artwork inside the map panel without stretching it.
+- Draws player markers at their transformed world coordinates.
+- Draws sampled trails only up to the selected replay timestamp; no future path is shown.
+- Keeps anonymous player colours, P1–P12 labels, team marker shapes, play/pause, timeline scrubbing, and 0.5×/1×/2×/4× playback.
+- Keeps the player snapshot table linked to the same selected timestamp.
+- Shows an explicit map-load error rather than displaying a guessed coordinate plane when network assets are unavailable or the replay names an unsupported map.
 
-## Important limits
+## Validation still outstanding
 
-This is a **coordinate preview**, not the final Deadlock minimap. It does not use a Deadlock map image, a hand-calibrated transform, or any of the static map geometry. The player coordinate data and team identifiers have not yet passed the ten-value in-game comparison. Marker movement is an inspection aid, not proof that the positions align with the in-game screen.
+The actual game map artwork and world-to-minimap formula now come from game-derived map assets/data, but Stage 0 is not complete. The following still require an in-game comparison:
 
-No camps, crates, snacks, troopers, objectives, Urn, statues, mistakes, or other objects are drawn. Their entity presence and positions are still unverified. The SVG in `assets/mockups/fullscreen-map-concept.svg` is an original layout illustration with invented geometry; do not use its decorative streets as game coordinates.
+1. Run the installed app on the supplied replay.
+2. Compare ten independent player values with the in-game replay.
+3. Compare at least five player coordinates against visible locations in the matching in-game minimap at the same timestamps.
+4. Inspect the active-entity inventory for camps, crates, snacks, troopers, objectives, Urn, statues and other planned layers.
+5. Confirm the game-mode label and make a final map-art rights decision.
 
-## How to test the preview
-
-1. Open Afterlock and drop the same replay that is open in Deadlock's replay viewer.
-2. Start the Deadlock replay at a visible timestamp.
-3. In Afterlock, click Play or scrub to the same approximate match time.
-4. Compare a few obvious player movements and direction changes. Check whether the marker changes position in the same moments.
-5. For actual map alignment, keep the separate five-position transform check outstanding until the coordinate transform and authorized map background are known.
-
-Do not mark Stage 0 complete based only on this view. The ten in-game value comparisons, five map-position comparisons, entity-layer inspection, game-mode mapping, and map-art rights checks remain separate gates.
-
-
-## Installed app version
-
-The top bar displays the installed Afterlock version using Tauri's runtime app-version API. Release automation updates `src-tauri/tauri.conf.json` before bundling, so the displayed version follows the actual installer version instead of a separately hard-coded frontend constant. Browser previews show `DEV` because they are not running as the installed desktop application.
+The preview is a real top-down map with player overlays, not a fully validated tactical map and not yet a source of player-mistake analysis.

@@ -49,28 +49,37 @@
           <section class="map-shell" id="drop-target" aria-label="Replay drop area">
             <div class="map-grid" aria-hidden="true"></div>
             <div class="map-watermark" aria-hidden="true">AFTERLOCK</div>
-            <canvas id="player-map-canvas" class="player-map-canvas" hidden aria-label="Two-dimensional replay player coordinate map"></canvas>
+            <div class="player-map-art" id="player-map-art" hidden aria-hidden="true">
+              <img id="player-map-base" alt="" draggable="false" />
+              <img id="player-map-tunnels" alt="" draggable="false" />
+              <img id="player-map-rat-tunnels" alt="" draggable="false" />
+            </div>
+            <canvas id="player-map-canvas" class="player-map-canvas" hidden aria-label="Deadlock top-down map with sampled replay player positions"></canvas>
+            <div class="map-load-message" id="map-load-message" role="status" aria-live="polite" hidden>
+              <p id="map-load-text">Loading the Deadlock game map…</p>
+              <button class="button button-subtle" id="map-retry" type="button" hidden>Retry map loading</button>
+            </div>
             <div class="player-map-overlay" id="player-map-overlay" hidden>
               <div class="player-map-heading">
                 <div>
-                  <p class="eyebrow">SAMPLED PLAYER TRACE</p>
+                  <p class="eyebrow">DEADLOCK · TOP-DOWN MAP</p>
                   <strong id="map-replay-id">REPLAY MAP</strong>
                 </div>
-                <span class="map-preview-badge">PROVISIONAL COORDINATE VIEW</span>
+                <span class="map-preview-badge" id="map-preview-badge">LOADING GAME MAP</span>
                 <span class="map-position-count" id="map-position-count">No player coordinates</span>
               </div>
               <div class="player-map-footer">
                 <div class="player-map-legend" id="player-map-legend" aria-label="Player marker legend"></div>
-                <p>Raw Source 2 world X/Y · not yet aligned to Deadlock map artwork. No static object layers yet.</p>
+                <p id="map-source-text">Map artwork is loaded from Deadlock game-file assets. Player positions use the game's world-to-minimap coordinate transform.</p>
               </div>
             </div>
             <div class="drop-state" id="drop-state">
               <div class="drop-icon-wrap"><img id="route-icon" alt="" /></div>
               <p class="eyebrow">LOCAL REPLAY ANALYSIS</p>
               <h2>Drop a Deadlock replay here</h2>
-              <p class="drop-copy">Start with an uncompressed <code>.dem</code> file. Afterlock reads metadata, events, entity classes, field names/types and one-second player samples.</p>
-              <div class="drop-formats"><span>.dem</span><span>Drag &amp; drop</span><span>No upload</span></div>
-              <p class="drop-footnote">The replay stays on this computer. The inspector displays anonymous slots and numeric samples only; it does not read player names or Steam IDs.</p>
+              <p class="drop-copy">Drop a raw <code>.dem</code> replay or a compressed Valve replay download such as <code>.dem.bz2</code>. Afterlock detects the content format and decompresses locally before inspection.</p>
+              <div class="drop-formats"><span>.dem</span><span>.dem.bz2</span><span>.zst</span><span>No upload</span></div>
+              <p class="drop-footnote">The replay stays on this computer. The report uses anonymous slots and numeric samples; it contains no player names or Steam IDs, and nothing is uploaded.</p>
             </div>
             <div class="analysis-state" id="analysis-state" hidden>
               <div class="spinner"></div>
@@ -239,8 +248,8 @@
         <p class="eyebrow">STAGE 0 · LOCAL TEST</p>
         <h2>How to load a replay</h2>
         <p>Drag a Deadlock replay file from Windows Explorer or your Linux file manager and drop it anywhere inside the Afterlock window.</p>
-        <p>Drop an uncompressed <code>.dem</code> replay into the window. After analysis, use the player scrubber or Play button to watch anonymous hero positions move over a two-dimensional coordinate view.</p>
-        <p class="dialog-note">This is a coordinate plot, not the finished Deadlock minimap. It uses raw replay X/Y values and auto-fits the sampled movement; the map transform and world-object layers still need validation.</p>
+        <p>This build accepts raw <code>.dem</code> files, Zstandard-compressed files, and BZip2-compressed files such as <code>.dem.bz2</code> downloads. It detects compression from the contents and decompresses locally to a temporary file (2 GiB maximum).</p>
+        <p class="dialog-note">After parsing, Afterlock loads current top-down Deadlock map image layers and places anonymous player snapshots using the game minimap's world-coordinate transform. Map artwork is fetched from the Deadlock API; replay files and player samples are never uploaded.</p>
         <button class="button button-primary dialog-done" type="button" id="close-help">Got it</button>
       </dialog>
     </div>

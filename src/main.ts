@@ -74,6 +74,16 @@ interface ReplayProgress {
   player_snapshot_count: number;
 }
 
+interface DeadlockMapResponse {
+  radius: number;
+  images: {
+    minimap?: string;
+    mid?: string;
+    mid_tunnels?: string;
+    rat_tunnels?: string;
+  };
+}
+
 const byId = <T extends HTMLElement>(id: string): T => {
   const element = document.getElementById(id);
   if (!element) {
@@ -95,8 +105,17 @@ const toast = byId<HTMLDivElement>("toast");
 const helpDialog = byId<HTMLDialogElement>("help-dialog");
 const playerSnapshotRows = byId<HTMLTableSectionElement>("player-snapshot-rows");
 const playerSnapshotSlider = byId<HTMLInputElement>("player-snapshot-slider");
+const playerMapArt = byId<HTMLDivElement>("player-map-art");
+const playerMapBaseImage = byId<HTMLImageElement>("player-map-base");
+const playerMapTunnelsImage = byId<HTMLImageElement>("player-map-tunnels");
+const playerMapRatTunnelsImage = byId<HTMLImageElement>("player-map-rat-tunnels");
 const playerMapCanvas = byId<HTMLCanvasElement>("player-map-canvas");
 const playerMapOverlay = byId<HTMLDivElement>("player-map-overlay");
+const mapLoadMessage = byId<HTMLDivElement>("map-load-message");
+const mapLoadText = byId<HTMLParagraphElement>("map-load-text");
+const mapRetryButton = byId<HTMLButtonElement>("map-retry");
+const mapPreviewBadge = byId<HTMLSpanElement>("map-preview-badge");
+const mapSourceText = byId<HTMLParagraphElement>("map-source-text");
 const playerMapLegend = byId<HTMLDivElement>("player-map-legend");
 const playToggle = byId<HTMLButtonElement>("player-play-toggle");
 const playbackSpeedSelect = byId<HTMLSelectElement>("player-playback-speed");
@@ -127,13 +146,6 @@ function loadInstalledVersion(): void {
 
 loadInstalledVersion();
 
-interface WorldBounds {
-  minX: number;
-  maxX: number;
-  minY: number;
-  maxY: number;
-}
-
 const PLAYER_COLOURS = [
   "#55C0D5", "#E87569", "#83C98D", "#E2B75F",
   "#A58BE8", "#E18AC1", "#76A9E8", "#D38D5E",
@@ -143,8 +155,14 @@ const PLAYER_COLOURS = [
 let isBusy = false;
 let currentPlayerSnapshots: PlayerSnapshot[] = [];
 let currentSnapshotIndex = 0;
-let playerMapBounds: WorldBounds | null = null;
 let mapTeamOrder: number[] = [];
+let currentReplayMapName = "";
+let deadlockMapRadius = 0;
+let deadlockMapAssetVersion: number | null = null;
+let deadlockMapAssetsReady = false;
+let deadlockMapAssetsPromise: Promise<void> | null = null;
+
+const DEADLOCK_ASSET_API = "https://api.deadlock-api.com/v1/assets";
 let isPlaying = false;
 let playbackFrameHandle: number | undefined;
 let lastPlaybackFrameMs: number | undefined;
@@ -170,8 +188,11 @@ function showToast(message: string): void {
 function showBusy(fileName: string): void {
   stopPlayback();
   isBusy = true;
+  currentReplayMapName = "";
+  playerMapArt.hidden = true;
   playerMapCanvas.hidden = true;
   playerMapOverlay.hidden = true;
+  mapLoadMessage.hidden = true;
   dropState.hidden = true;
   results.hidden = true;
   analysisState.hidden = false;
@@ -185,8 +206,11 @@ function showBusy(fileName: string): void {
 function showError(message: string): void {
   isBusy = false;
   stopPlayback();
+  currentReplayMapName = "";
+  playerMapArt.hidden = true;
   playerMapCanvas.hidden = true;
   playerMapOverlay.hidden = true;
+  mapLoadMessage.hidden = true;
   analysisState.hidden = true;
   dropState.hidden = false;
   matchContext.textContent = "REPLAY NOT LOADED";
@@ -302,48 +326,6 @@ function hasWorldPosition(player: PlayerSample): boolean {
     Number.isFinite(player.x) && Number.isFinite(player.y);
 }
 
-function calculatePlayerMapBounds(snapshots: PlayerSnapshot[]): WorldBounds | null {
-  let minX = Number.POSITIVE_INFINITY;
-  let maxX = Number.NEGATIVE_INFINITY;
-  let minY = Number.POSITIVE_INFINITY;
-  let maxY = Number.NEGATIVE_INFINITY;
-
-  for (const snapshot of snapshots) {
-    for (const player of snapshot.players) {
-      if (!hasWorldPosition(player)) continue;
-      minX = Math.min(minX, player.x as number);
-      maxX = Math.max(maxX, player.x as number);
-      minY = Math.min(minY, player.y as number);
-      maxY = Math.max(maxY, player.y as number);
-    }
-  }
-
-  if (!Number.isFinite(minX) || !Number.isFinite(maxX) ||
-      !Number.isFinite(minY) || !Number.isFinite(maxY)) {
-    return null;
-  }
-
-  // Keep the frame stable for the whole replay: scrubbing never recentres the view.
-  const spanX = Math.max(maxX - minX, 100);
-  const spanY = Math.max(maxY - minY, 100);
-  const padX = spanX * 0.08;
-  const padY = spanY * 0.08;
-  return {
-    minX: minX - padX,
-    maxX: maxX + padX,
-    minY: minY - padY,
-    maxY: maxY + padY,
-  };
-}
-
-function niceGridStep(range: number): number {
-  const rough = Math.max(range / 8, 1);
-  const power = Math.pow(10, Math.floor(Math.log10(rough)));
-  const scaled = rough / power;
-  const unit = scaled <= 1 ? 1 : scaled <= 2 ? 2 : scaled <= 5 ? 5 : 10;
-  return unit * power;
-}
-
 function formatReplayClock(seconds: number): string {
   const safe = Math.max(0, seconds);
   const minutes = Math.floor(safe / 60);
@@ -395,7 +377,274 @@ function renderPlayerMapLegend(): void {
   }
 }
 
+
+function worldToMapFraction(x: number, y: number, radius: number): { left: number; top: number } {
+  return { left: (x + radius) / (2 * radius), top: (radius - y) / (2 * radius) };
+}
+
+async function fetchJson<T>(url: string): Promise<T> {
+  const response = await fetch(url, { headers: { Accept: "application/json" } });
+  if (!response.ok) throw new Error("Map service returned HTTP " + response.status + ".");
+  return await response.json() as T;
+}
+
+function trustedMapImageUrl(value: string | undefined): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.hostname === "assets-bucket.deadlock-api.com"
+      ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function loadMapImage(image: HTMLImageElement, url: string | null): Promise<void> {
+  if (!url) {
+    image.hidden = true;
+    image.removeAttribute("src");
+    return Promise.resolve();
+  }
+  image.hidden = false;
+  return new Promise((resolve, reject) => {
+    image.onload = () => resolve();
+    image.onerror = () => reject(new Error("A Deadlock map image layer could not be loaded."));
+    image.src = url;
+  });
+}
+
+function updateMapArtLayout(canvasWidth: number, canvasHeight: number): { x: number; y: number; width: number; height: number } | null {
+  const imageWidth = playerMapBaseImage.naturalWidth;
+  const imageHeight = playerMapBaseImage.naturalHeight;
+  if (imageWidth <= 0 || imageHeight <= 0) return null;
+  const scale = Math.min(canvasWidth / imageWidth, canvasHeight / imageHeight);
+  const width = imageWidth * scale;
+  const height = imageHeight * scale;
+  const x = (canvasWidth - width) / 2;
+  const y = (canvasHeight - height) / 2;
+  playerMapArt.style.left = x + "px";
+  playerMapArt.style.top = y + "px";
+  playerMapArt.style.width = width + "px";
+  playerMapArt.style.height = height + "px";
+  return { x, y, width, height };
+}
+
+function showMapLoadError(error: unknown): void {
+  const detail = error instanceof Error ? error.message : String(error);
+  playerMapArt.hidden = true;
+  playerMapCanvas.hidden = true;
+  mapLoadMessage.hidden = false;
+  mapLoadText.textContent = "The real Deadlock map could not be loaded. " + detail;
+  mapRetryButton.hidden = false;
+  mapPreviewBadge.textContent = "MAP UNAVAILABLE";
+  mapSourceText.textContent = "Player coordinates are not being drawn on a substitute or guessed map.";
+}
+
+async function loadDeadlockMapAssets(): Promise<void> {
+  if (!currentReplayMapName) return;
+  if (currentReplayMapName.toLowerCase() !== "start") {
+    showMapLoadError(new Error("No matching top-down asset set is configured for replay map '" + currentReplayMapName + "'."));
+    return;
+  }
+
+  if (deadlockMapAssetsReady) {
+    playerMapArt.hidden = false;
+    playerMapCanvas.hidden = false;
+    mapLoadMessage.hidden = true;
+    mapPreviewBadge.textContent = "TOP-DOWN GAME MAP";
+    const versionLabel = deadlockMapAssetVersion === null ? "latest" : String(deadlockMapAssetVersion);
+    mapSourceText.textContent = "Deadlock game-file map assets v" + versionLabel +
+      " via Deadlock API. Player X/Y uses the game's minimap transform; the replay build is shown separately.";
+    renderPlayerMap(currentSnapshotIndex);
+    return;
+  }
+  if (deadlockMapAssetsPromise) return deadlockMapAssetsPromise;
+
+  mapLoadMessage.hidden = false;
+  mapLoadText.textContent = "Loading Deadlock top-down map artwork…";
+  mapRetryButton.hidden = true;
+  mapPreviewBadge.textContent = "LOADING GAME MAP";
+
+  deadlockMapAssetsPromise = (async () => {
+    let clientVersion: number | null = null;
+    try {
+      const versions = await fetchJson<number[]>(DEADLOCK_ASSET_API + "/client-versions");
+      if (Array.isArray(versions)) {
+        const valid = versions.filter((version) => Number.isSafeInteger(version) && version > 0)
+          .sort((a, b) => a - b);
+        clientVersion = valid.length > 0 ? valid[valid.length - 1] : null;
+      }
+    } catch {
+      // The map endpoint defaults to its latest available version.
+    }
+
+    const mapUrl = DEADLOCK_ASSET_API + "/map" +
+      (clientVersion === null ? "" : "?client_version=" + clientVersion);
+    const data = await fetchJson<DeadlockMapResponse>(mapUrl);
+    const radius = Number(data.radius);
+    if (!Number.isFinite(radius) || radius <= 0) {
+      throw new Error("The map service returned an invalid minimap radius.");
+    }
+
+    const images = data.images;
+    const baseUrl = trustedMapImageUrl(images?.mid) ?? trustedMapImageUrl(images?.minimap);
+    if (!baseUrl) throw new Error("The map service did not provide a trusted top-down map layer.");
+
+    await loadMapImage(playerMapBaseImage, baseUrl);
+    await Promise.all([
+      loadMapImage(playerMapTunnelsImage, trustedMapImageUrl(images?.mid_tunnels)).catch(() => undefined),
+      loadMapImage(playerMapRatTunnelsImage, trustedMapImageUrl(images?.rat_tunnels)).catch(() => undefined),
+    ]);
+    if (playerMapBaseImage.naturalWidth <= 0 || playerMapBaseImage.naturalHeight <= 0) {
+      throw new Error("The loaded map image has no valid dimensions.");
+    }
+
+    const centre = worldToMapFraction(0, 0, radius);
+    const northWest = worldToMapFraction(-radius, radius, radius);
+    const southEast = worldToMapFraction(radius, -radius, radius);
+    if (Math.abs(centre.left - 0.5) > 1e-9 || Math.abs(centre.top - 0.5) > 1e-9 ||
+        Math.abs(northWest.left) > 1e-9 || Math.abs(northWest.top) > 1e-9 ||
+        Math.abs(southEast.left - 1) > 1e-9 || Math.abs(southEast.top - 1) > 1e-9) {
+      throw new Error("The world-to-minimap coordinate transform failed its sanity check.");
+    }
+
+    deadlockMapRadius = radius;
+    deadlockMapAssetVersion = clientVersion;
+    deadlockMapAssetsReady = true;
+    playerMapArt.hidden = false;
+    playerMapCanvas.hidden = false;
+    mapLoadMessage.hidden = true;
+    mapPreviewBadge.textContent = "TOP-DOWN GAME MAP";
+    const versionLabel = clientVersion === null ? "latest" : String(clientVersion);
+    mapSourceText.textContent = "Deadlock game-file map assets v" + versionLabel +
+      " via Deadlock API. Player X/Y uses the game's minimap transform; the replay build is shown separately.";
+    renderPlayerMap(currentSnapshotIndex);
+  })().catch(showMapLoadError).finally(() => {
+    deadlockMapAssetsPromise = null;
+  });
+  return deadlockMapAssetsPromise;
+}
+
 function renderPlayerMap(index: number): void {
+  if (!deadlockMapAssetsReady || playerMapCanvas.hidden) return;
+  const rect = playerMapCanvas.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  const pixelWidth = Math.round(rect.width * pixelRatio);
+  const pixelHeight = Math.round(rect.height * pixelRatio);
+  if (playerMapCanvas.width !== pixelWidth || playerMapCanvas.height !== pixelHeight) {
+    playerMapCanvas.width = pixelWidth;
+    playerMapCanvas.height = pixelHeight;
+  }
+
+  const context = playerMapCanvas.getContext("2d");
+  if (!context) return;
+  context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  context.clearRect(0, 0, rect.width, rect.height);
+  const viewport = updateMapArtLayout(rect.width, rect.height);
+  if (!viewport) return;
+  const snapshot = currentPlayerSnapshots[index];
+
+  const project = (x: number, y: number): { x: number; y: number } | null => {
+    const normalized = worldToMapFraction(x, y, deadlockMapRadius);
+    if (normalized.left < 0 || normalized.left > 1 || normalized.top < 0 || normalized.top > 1) return null;
+    return {
+      x: viewport.x + normalized.left * viewport.width,
+      y: viewport.y + normalized.top * viewport.height,
+    };
+  };
+
+  const visiblePlayers = snapshot
+    ? snapshot.players.filter((player) => hasWorldPosition(player) && project(player.x as number, player.y as number) !== null)
+    : [];
+  mapPositionCount.textContent = visiblePlayers.length + " / 12 positions";
+
+  context.save();
+  context.beginPath();
+  context.rect(viewport.x, viewport.y, viewport.width, viewport.height);
+  context.clip();
+
+  const trails = new Map<number, Array<{ x: number; y: number; time: number }>>();
+  for (let snapshotIndex = 0; snapshotIndex <= index; snapshotIndex += 1) {
+    const sample = currentPlayerSnapshots[snapshotIndex];
+    for (const player of sample.players) {
+      if (!hasWorldPosition(player) || !project(player.x as number, player.y as number)) continue;
+      const trail = trails.get(player.slot) ?? [];
+      trail.push({ x: player.x as number, y: player.y as number, time: sample.time_seconds });
+      trails.set(player.slot, trail);
+    }
+  }
+
+  for (const [slot, points] of trails) {
+    if (points.length < 2) continue;
+    context.strokeStyle = PLAYER_COLOURS[slot % PLAYER_COLOURS.length];
+    context.globalAlpha = 0.38;
+    context.lineWidth = 2.2;
+    context.lineCap = "round";
+    context.lineJoin = "round";
+    context.beginPath();
+    let penDown = false;
+    let previousTime = 0;
+    for (const point of points) {
+      const projected = project(point.x, point.y);
+      if (!projected) { penDown = false; continue; }
+      if (!penDown || point.time - previousTime > 3.5) context.moveTo(projected.x, projected.y);
+      else context.lineTo(projected.x, projected.y);
+      penDown = true;
+      previousTime = point.time;
+    }
+    context.stroke();
+    context.globalAlpha = 1;
+  }
+
+  const currentPlayers = snapshot?.players.filter((player) =>
+    hasWorldPosition(player) && project(player.x as number, player.y as number) !== null,
+  ) ?? [];
+  const teamShape = (teamNumber: number | null): number =>
+    teamNumber === null ? -1 : mapTeamOrder.indexOf(teamNumber);
+
+  for (const player of currentPlayers) {
+    const point = project(player.x as number, player.y as number);
+    if (!point) continue;
+    const colour = PLAYER_COLOURS[player.slot % PLAYER_COLOURS.length];
+    const shape = teamShape(player.team_num);
+    context.save();
+    context.translate(point.x, point.y);
+    context.shadowColor = colour;
+    context.shadowBlur = 12;
+    context.fillStyle = colour;
+    context.strokeStyle = "#071018";
+    context.lineWidth = 2.5;
+    context.beginPath();
+    if (shape === 1) {
+      context.moveTo(0, -9); context.lineTo(9, 0); context.lineTo(0, 9); context.lineTo(-9, 0); context.closePath();
+    } else if (shape > 1) {
+      context.moveTo(0, -10); context.lineTo(9, 8); context.lineTo(-9, 8); context.closePath();
+    } else {
+      context.arc(0, 0, 7.5, 0, Math.PI * 2);
+    }
+    context.fill();
+    context.shadowBlur = 0;
+    context.stroke();
+    context.fillStyle = "#F5F8FA";
+    context.font = "700 11px Inter, sans-serif";
+    context.textAlign = "left";
+    context.fillText("P" + (player.slot + 1), 12, -9);
+    context.restore();
+  }
+
+  if (currentPlayers.length === 0) {
+    context.fillStyle = "rgba(12, 19, 27, 0.86)";
+    context.fillRect(viewport.x + 12, viewport.y + 12, 280, 42);
+    context.fillStyle = "#F1F4F7";
+    context.font = "600 11px Inter, sans-serif";
+    context.textAlign = "left";
+    context.fillText("No active player coordinates at this timestamp", viewport.x + 23, viewport.y + 37);
+  }
+  context.restore();
+}
+
+
   const rect = playerMapCanvas.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return;
 
@@ -777,7 +1026,15 @@ function renderReport(report: ReplayPreflightReport): void {
 
   currentPlayerSnapshots = report.player_snapshots;
   currentSnapshotIndex = 0;
-  playerMapBounds = calculatePlayerMapBounds(currentPlayerSnapshots);
+  currentReplayMapName = report.map_name || "";
+  playerMapArt.hidden = true;
+  playerMapCanvas.hidden = true;
+  playerMapOverlay.hidden = false;
+  mapLoadMessage.hidden = false;
+  mapLoadText.textContent = "Loading the current Deadlock top-down map…";
+  mapRetryButton.hidden = true;
+  mapPreviewBadge.textContent = "LOADING GAME MAP";
+  mapSourceText.textContent = "Fetching game map artwork and its minimap coordinate radius.";
   mapTeamOrder = [...new Set(
     currentPlayerSnapshots.flatMap((snapshot) =>
       snapshot.players
@@ -785,10 +1042,8 @@ function renderReport(report: ReplayPreflightReport): void {
         .filter((team): team is number => team !== null),
     ),
   )].sort((a, b) => a - b);
-  playerMapCanvas.hidden = false;
-  playerMapOverlay.hidden = false;
   byId<HTMLSpanElement>("map-replay-id").textContent =
-    "MAP " + (report.map_name || "UNKNOWN") + " · BUILD " + (report.build_number || "UNKNOWN");
+    "MAP " + (report.map_name || "UNKNOWN") + " · REPLAY BUILD " + (report.build_number || "UNKNOWN");
   renderPlayerMapLegend();
 
   playerSnapshotSlider.min = "0";
@@ -800,6 +1055,7 @@ function renderReport(report: ReplayPreflightReport): void {
   playToggle.disabled = currentPlayerSnapshots.length < 2;
   playbackSpeedSelect.disabled = currentPlayerSnapshots.length < 2;
   renderPlayerSnapshot(0);
+  void loadDeadlockMapAssets();
 
   const metadataState = document.querySelector<HTMLElement>("#check-metadata .state");
   if (metadataState) {
@@ -844,10 +1100,12 @@ function clearReplay(): void {
   stopPlayback();
   currentPlayerSnapshots = [];
   currentSnapshotIndex = 0;
-  playerMapBounds = null;
+  currentReplayMapName = "";
   mapTeamOrder = [];
+  playerMapArt.hidden = true;
   playerMapCanvas.hidden = true;
   playerMapOverlay.hidden = true;
+  mapLoadMessage.hidden = true;
   playerMapLegend.replaceChildren();
   mapPositionCount.textContent = "No player coordinates";
   playerSnapshotSlider.value = "0";
@@ -890,6 +1148,10 @@ playToggle.addEventListener("click", () => {
 
 playbackSpeedSelect.addEventListener("change", () => {
   playbackSpeed = Number(playbackSpeedSelect.value) || 1;
+});
+
+mapRetryButton.addEventListener("click", () => {
+  void loadDeadlockMapAssets();
 });
 
 window.addEventListener("resize", () => {
