@@ -238,7 +238,7 @@ fn inspect_replay_file(
 
     // Parser::from_file memory-maps its input. Keep the temporary decompressed file
     // alive until after parser is dropped (this declaration intentionally comes first).
-    let mut decompressed_temp_guard: Option<NamedTempFile> = None;
+    let mut _decompressed_temp_guard: Option<NamedTempFile> = None;
     let parser = if compression == ReplayCompression::Uncompressed {
         Parser::from_file(replay_path)
             .map_err(|error| format!("Boon could not open this replay: {error}"))?
@@ -250,7 +250,7 @@ fn inspect_replay_file(
         decompress_replay(file, compression, temp.as_file_mut())?;
         let parser = Parser::from_file(temp.path())
             .map_err(|error| format!("Boon could not open the decompressed replay: {error}"))?;
-        decompressed_temp_guard = Some(temp);
+        _decompressed_temp_guard = Some(temp);
         parser
     };
     parser
