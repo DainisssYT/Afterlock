@@ -20,7 +20,7 @@
 - Zstandard and BZip2 signature detection independent of extension, with streaming decompression into a temporary local file. A 2 GiB decompressed-size limit protects local disk space.
 - Privacy-aware output: no Steam IDs, player names or raw event values are read or returned. The local player inspector does show numeric match-state values (positions, health, hero/team IDs and currencies) so the user can compare them with the game. These diagnostic samples are never uploaded.
 - Windows .ico and Linux/other .png Tauri app icons.
-- Frontend typecheck/build plus Windows/Linux Rust compile checks in GitHub Actions.
+- Frontend typecheck/build plus Windows/Linux Rust compile and unit-test checks in GitHub Actions.
 
 ## Supplied replay findings
 
