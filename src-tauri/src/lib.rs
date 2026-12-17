@@ -190,7 +190,7 @@ fn is_relevant_class(class_name: &str) -> bool {
     [
         "player", "trooper", "npc", "neutral", "boss", "crate", "breakable",
         "pickup", "item", "idol", "rejuv", "urn", "patron", "guardian",
-        "walker", "statue", "objective", "soul", "camp",
+        "walker", "statue", "objective", "soul", "camp", "gamerules", "game_rules",
     ]
     .iter()
     .any(|needle| name.contains(needle))
@@ -560,6 +560,11 @@ fn inspect_replay_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_rules_entities_are_included_in_schema_inventory() {
+        assert!(is_relevant_class("CCitadelGameRules"));
+    }
 
     #[test]
     fn replay_compression_is_detected_from_magic_bytes() {
