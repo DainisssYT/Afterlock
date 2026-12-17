@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { findSnapshotIndexAtOrBefore } from "../src/replay-playback.js";
+import { advanceReplayTime, findSnapshotIndexAtOrBefore, interpolatePlayerPositions } from "../src/replay-playback.js";
 
 const snapshots = [0, 1, 2, 4, 7].map(time_seconds => ({ time_seconds }));
 
@@ -34,4 +34,22 @@ test("duplicate timestamps select the last matching snapshot", () => {
 test("invalid timestamps are handled safely", () => {
   assert.equal(findSnapshotIndexAtOrBefore(snapshots, NaN), -1);
   assert.throws(() => findSnapshotIndexAtOrBefore([{ time_seconds: NaN }], 1), TypeError);
+});
+
+test("player positions interpolate continuously between one-second samples", () => {
+  const samples = [
+    { time_seconds: 0, players: [{ slot: 1, x: 0, y: 10, health: 100 }] },
+    { time_seconds: 1, players: [{ slot: 1, x: 100, y: 30, health: 90 }] },
+  ];
+  assert.deepEqual(interpolatePlayerPositions(samples, 0.5), [
+    { slot: 1, x: 50, y: 20, health: 100 },
+  ]);
+  assert.deepEqual(interpolatePlayerPositions(samples, 1), samples[1].players);
+});
+
+test("playback speed scales replay seconds independently of display frames", () => {
+  assert.equal(advanceReplayTime(10, 0.5, 2, 100), 11);
+  assert.equal(advanceReplayTime(10, 0.5, 0.5, 100), 10.25);
+  assert.equal(advanceReplayTime(99.9, 0.5, 2, 100), 100);
+  assert.throws(() => advanceReplayTime(0, 0.1, 0, 1), RangeError);
 });
