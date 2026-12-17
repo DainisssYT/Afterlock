@@ -456,7 +456,7 @@ async function loadDeadlockMapAssets(): Promise<void> {
     const versionLabel = deadlockMapAssetVersion === null ? "latest" : String(deadlockMapAssetVersion);
     mapSourceText.textContent = "Deadlock game-file map assets v" + versionLabel +
       " via Deadlock API. Player X/Y uses the game's minimap transform; the replay build is shown separately.";
-    renderPlayerMap(currentSnapshotIndex);
+    renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
     return;
   }
   if (deadlockMapAssetsPromise) return deadlockMapAssetsPromise;
@@ -527,7 +527,7 @@ async function loadDeadlockMapAssets(): Promise<void> {
     const versionLabel = clientVersion === null ? "latest" : String(clientVersion);
     mapSourceText.textContent = "Deadlock game-file map assets v" + versionLabel +
       " via Deadlock API. Player X/Y uses the game's minimap transform; the replay build is shown separately.";
-    renderPlayerMap(currentSnapshotIndex);
+    renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
   })().catch((error: unknown) => {
     if (isCurrentMapLoad(loadGeneration, mapLoadGeneration)) showMapLoadError(error);
   }).finally(() => {
@@ -997,7 +997,7 @@ function renderReport(report: ReplayPreflightReport): void {
 
   byId<HTMLParagraphElement>("report-note").textContent =
     report.notes + " Entity fields are sampled every " + report.field_sample_interval +
-      " parser ticks. Player samples are approximately once per second using the demo tick interval. " +
+      " parser ticks. Player positions are sampled at approximately 10 Hz using the demo tick interval. " +
       "This is a diagnostic inspector, not the final Stage 1 data record.";
   byId<HTMLSpanElement>("result-status").textContent = "SCAN COMPLETE";
 }
@@ -1107,7 +1107,7 @@ mapRetryButton.addEventListener("click", () => {
 });
 
 window.addEventListener("resize", () => {
-  if (!playerMapCanvas.hidden) renderPlayerMap(currentSnapshotIndex);
+  if (!playerMapCanvas.hidden) renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
 });
 
 byId<HTMLButtonElement>("how-to-load").addEventListener("click", () => {
