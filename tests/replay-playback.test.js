@@ -334,7 +334,7 @@ test("gunfire tracer moves along its recorded path and disappears after travel t
   };
   assert.deepEqual(projectilesVisibleAtTime([event], 0.99), []);
   const [halfway] = projectilesVisibleAtTime([event], 1.1);
-  assert.equal(halfway.progress, 0.5);
+  assert.ok(Math.abs(halfway.progress - 0.5) < 1e-9);
   assert.equal(halfway.end_x, 100);
   assert.deepEqual(projectilesVisibleAtTime([event], 1.21), []);
 });
