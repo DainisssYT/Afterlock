@@ -191,7 +191,7 @@ export function filterPlausibleDeathEvents(events, playerSnapshots, maxDistance 
  * Resolve absolute game-time camp spawn clocks against the replay's sampled
  * game clock. This keeps countdowns paused when the game clock itself pauses.
  */
-export function getCampTimersAtTime(snapshots, timeSeconds) {
+export function getCampTimersAtTime(snapshots, timeSeconds, midBossPosition = null) {
   const index = findSnapshotIndexAtOrBefore(snapshots, timeSeconds);
   if (index < 0) return [];
   const current = snapshots[index];
@@ -209,10 +209,23 @@ export function getCampTimersAtTime(snapshots, timeSeconds) {
     gameTime += (next.game_time_seconds - gameTime) * progress;
   }
   if (gameTime === null) return [];
-  return (current.camp_timers ?? []).map(timer => ({
+  const timers = (current.camp_timers ?? []).map(timer => ({
     ...timer,
     seconds_until_spawn: Number.isFinite(timer?.next_spawn_game_time)
       ? Math.max(0, timer.next_spawn_game_time - gameTime)
       : null,
   }));
+  if (midBossPosition &&
+      Number.isFinite(midBossPosition.x) && Number.isFinite(midBossPosition.y) &&
+      Number.isFinite(current?.mid_boss_next_spawn_game_time)) {
+    timers.push({
+      x: midBossPosition.x,
+      y: midBossPosition.y,
+      z: 0,
+      is_mid_boss: true,
+      next_spawn_game_time: current.mid_boss_next_spawn_game_time,
+      seconds_until_spawn: Math.max(0, current.mid_boss_next_spawn_game_time - gameTime),
+    });
+  }
+  return timers;
 }
