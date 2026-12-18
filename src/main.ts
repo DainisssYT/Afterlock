@@ -9,7 +9,7 @@ import infoIcon from "../assets/icons/tabler/info-circle.svg?url";
 import routeIcon from "../assets/icons/tabler/route.svg?url";
 import { fitImageContain, projectWorldPosition, worldToMapFraction } from "./map-geometry.js";
 import { buildMapEndpointUrl, getTrustedMapImageUrl, isCurrentMapLoad } from "./map-assets.js";
-import { advanceReplayTime, findSnapshotIndexAtOrBefore, interpolateMapObjects, interpolatePlayerPositions } from "./replay-playback.js";
+import { advanceReplayTime, findSnapshotIndexAtOrBefore, interpolateMapObjects, interpolatePlayerPositions, visibleStaticMapMarkers } from "./replay-playback.js";
 
 interface CountRow {
   name: string;
@@ -84,6 +84,17 @@ interface MapObjectSnapshotBatch {
   snapshots: MapObjectSnapshot[];
 }
 
+interface DestroyedMapProp {
+  tick: number;
+  time_seconds: number;
+  entity_index: number;
+  entity_serial: number;
+  subclass_id: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
 interface StaticMapEntity {
   position: [number, number, number];
   kind?: string | null;
@@ -148,6 +159,7 @@ interface ReplayPreflightReport {
   player_batch_count: number;
   map_object_snapshot_count: number;
   map_object_batch_count: number;
+  destroyed_map_props: DestroyedMapProp[];
   urn_tracking_available: boolean;
   map_object_sample_interval_ticks: number;
   tick_interval_seconds: number;
@@ -248,6 +260,7 @@ const PLAYER_COLOURS = [
 let isBusy = false;
 let currentPlayerSnapshots: PlayerSnapshot[] = [];
 let currentMapObjectSnapshots: MapObjectSnapshot[] = [];
+let currentDestroyedMapProps: DestroyedMapProp[] = [];
 let nextInspectionId = 0;
 let activeInspectionId = 0;
 let playerSampleBatches = new Map<number, PlayerSnapshot[]>();
@@ -779,7 +792,12 @@ function drawMapObjects(
   viewport: { x: number; y: number; width: number; height: number },
 ): number {
   let drawn = 0;
-  for (const marker of currentStaticMapMarkers) {
+  const visibleStaticMarkers = visibleStaticMapMarkers(
+    currentStaticMapMarkers,
+    currentDestroyedMapProps,
+    timeSeconds,
+  );
+  for (const marker of visibleStaticMarkers) {
     if (!isMapLayerEnabled(marker.kind)) continue;
     const point = project(marker.x, marker.y);
     if (!point) continue;
@@ -1423,6 +1441,11 @@ function renderReport(report: ReplayPreflightReport): void {
     report.event_fields,
   );
 
+  currentDestroyedMapProps = Array.isArray(report.destroyed_map_props)
+    ? report.destroyed_map_props.filter((event) =>
+        Number.isFinite(event.time_seconds) && Number.isFinite(event.x) && Number.isFinite(event.y),
+      )
+    : [];
   urnTrackingAvailable = report.urn_tracking_available === true;
   invalidatePlayerTrailCache();
   replayTickIntervalSeconds = Number.isFinite(report.tick_interval_seconds) && report.tick_interval_seconds > 0
@@ -1496,6 +1519,7 @@ async function inspectReplay(path: string): Promise<void> {
   mapObjectSampleBatches.clear();
   currentPlayerSnapshots = [];
   currentMapObjectSnapshots = [];
+  currentDestroyedMapProps = [];
 
   try {
     await replaySamplesListenersReady;
@@ -1522,6 +1546,7 @@ async function inspectReplay(path: string): Promise<void> {
     replaySampleChunkWaiter?.();
     currentPlayerSnapshots = [];
     currentMapObjectSnapshots = [];
+    currentDestroyedMapProps = [];
     const message = typeof error === "string" ? error : String(error);
     showError(message || "Replay inspection failed.");
   }
@@ -1533,6 +1558,7 @@ function clearReplay(): void {
   stopPlayback();
   currentPlayerSnapshots = [];
   currentMapObjectSnapshots = [];
+  currentDestroyedMapProps = [];
   playerSampleBatches.clear();
   mapObjectSampleBatches.clear();
   replaySampleChunkWaiter?.();
