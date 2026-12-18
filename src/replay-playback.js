@@ -229,3 +229,60 @@ export function getCampTimersAtTime(snapshots, timeSeconds, midBossPosition = nu
   }
   return timers;
 }
+
+function lowerBoundTimedEvents(events, minimumTime) {
+  let low = 0;
+  let high = events.length;
+  while (low < high) {
+    const middle = low + Math.floor((high - low) / 2);
+    if (events[middle].time_seconds < minimumTime) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+export function projectilesVisibleAtTime(events, timeSeconds) {
+  if (!Array.isArray(events) || !Number.isFinite(timeSeconds)) return [];
+  const first = lowerBoundTimedEvents(events, timeSeconds - 0.75);
+  const visible = [];
+  for (let index = first; index < events.length && events[index].time_seconds <= timeSeconds; index += 1) {
+    const event = events[index];
+    const age = timeSeconds - event.time_seconds;
+    if (event.kind === "fire") {
+      const duration = Number.isFinite(event.travel_time_seconds)
+        ? Math.max(0.04, Math.min(0.75, event.travel_time_seconds))
+        : 0.16;
+      if (age <= duration) {
+        visible.push({
+          ...event,
+          progress: Math.max(0, Math.min(1, age / duration)),
+          alpha: 1,
+        });
+      }
+    } else if (event.kind === "impact" && age <= 0.45) {
+      visible.push({
+        ...event,
+        progress: 1,
+        alpha: Math.max(0, 1 - age / 0.45),
+      });
+    }
+  }
+  return visible;
+}
+
+export function abilityEventsVisibleAtTime(events, timeSeconds) {
+  if (!Array.isArray(events) || !Number.isFinite(timeSeconds)) return [];
+  const first = lowerBoundTimedEvents(events, timeSeconds - 0.9);
+  const visible = [];
+  for (let index = first; index < events.length && events[index].time_seconds <= timeSeconds; index += 1) {
+    const event = events[index];
+    const age = timeSeconds - event.time_seconds;
+    if (age <= 0.9) {
+      visible.push({
+        ...event,
+        alpha: Math.max(0, 1 - age / 0.9),
+      });
+    }
+  }
+  return visible;
+}
