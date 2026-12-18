@@ -89,6 +89,7 @@ interface DestroyedMapProp {
   time_seconds: number;
   entity_index: number;
   entity_serial: number;
+  class_name: string;
   subclass_id: number;
   x: number;
   y: number;
