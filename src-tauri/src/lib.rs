@@ -147,6 +147,7 @@ struct MapObjectSample {
     entity_serial: u32,
     kind: &'static str,
     team_num: Option<i64>,
+    is_stale: bool,
     x: f32,
     y: f32,
     z: f32,
@@ -1043,9 +1044,8 @@ fn inspect_replay_file(
             let mut objects = Vec::<MapObjectSample>::new();
             let mut camp_timers = Vec::<NeutralCampTimerSample>::new();
             for (_, entity) in context.entities().iter() {
-                if !entity.active {
-                    continue;
-                }
+                // Inactive entities remain in Boon's container with their last decoded
+                // fields. Render them as faded last-seen markers, not as live or deleted.
                 let class_name = entity.class_name.as_ref();
                 let Some(kind) = map_object_kind(class_name) else {
                     continue;
@@ -1077,6 +1077,7 @@ fn inspect_replay_file(
                     entity_serial: entity.serial,
                     kind,
                     team_num: optional_i64(entity, keys.team),
+                    is_stale: !entity.active,
                     x,
                     y,
                     z,
