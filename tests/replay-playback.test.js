@@ -259,3 +259,29 @@ test("camp countdown follows game time, including game pauses", async () => {
   assert.equal(getCampTimersAtTime(samples, 10)[0].seconds_until_spawn, 20);
   assert.equal(getCampTimersAtTime(samples, 15)[0].seconds_until_spawn, 15);
 });
+
+
+test("scalar Mid-Boss spawn clock is mapped to the static Mid-Boss objective", async () => {
+  const { getCampTimersAtTime } = await import("../src/replay-playback.js");
+  const snapshots = [
+    {
+      time_seconds: 0,
+      game_time_seconds: 90,
+      mid_boss_next_spawn_game_time: 120,
+      camp_timers: [],
+    },
+    {
+      time_seconds: 10,
+      game_time_seconds: 100,
+      mid_boss_next_spawn_game_time: 120,
+      camp_timers: [],
+    },
+  ];
+  const timers = getCampTimersAtTime(snapshots, 5, { x: 1400, y: -900 });
+  assert.equal(timers.length, 1);
+  assert.deepEqual(
+    { x: timers[0].x, y: timers[0].y, is_mid_boss: timers[0].is_mid_boss },
+    { x: 1400, y: -900, is_mid_boss: true },
+  );
+  assert.equal(timers[0].seconds_until_spawn, 25);
+});
