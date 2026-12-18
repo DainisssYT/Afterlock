@@ -9,7 +9,7 @@ import infoIcon from "../assets/icons/tabler/info-circle.svg?url";
 import routeIcon from "../assets/icons/tabler/route.svg?url";
 import { fitImageContain, projectWorldPosition, worldToMapFraction } from "./map-geometry.js";
 import { buildMapEndpointUrl, getTrustedMapImageUrl, isCurrentMapLoad } from "./map-assets.js";
-import { advanceReplayTime, findSnapshotIndexAtOrBefore, interpolateMapObjects, interpolatePlayerPositions, visibleStaticMapMarkers } from "./replay-playback.js";
+import { advanceReplayTime, estimateElevationBaseline, filterPlausibleDeathEvents, findSnapshotIndexAtOrBefore, getCampTimersAtTime, interpolateMapObjects, interpolatePlayerPositions, scaleForElevation, visibleStaticMapMarkers } from "./replay-playback.js";
 
 interface CountRow {
   name: string;
@@ -66,10 +66,20 @@ interface MapObjectSample {
   max_health: number | null;
 }
 
+interface NeutralCampTimerSample {
+  x: number;
+  y: number;
+  z: number;
+  is_mid_boss: boolean;
+  next_spawn_game_time: number | null;
+}
+
 interface MapObjectSnapshot {
   tick: number;
   time_seconds: number;
+  game_time_seconds: number | null;
   objects: MapObjectSample[];
+  camp_timers: NeutralCampTimerSample[];
 }
 
 interface PlayerSnapshotBatch {
@@ -94,6 +104,14 @@ interface DestroyedMapProp {
   x: number;
   y: number;
   z: number;
+}
+
+interface PlayerDeathMapEvent {
+  tick: number;
+  time_seconds: number;
+  x: number;
+  y: number;
+  z: number | null;
 }
 
 interface StaticMapEntity {
@@ -128,6 +146,7 @@ interface StaticMapMarker {
   y: number;
   z: number;
   team: number | null;
+  label?: string;
 }
 
 interface StaticNeutralCamp {
@@ -162,6 +181,8 @@ interface ReplayPreflightReport {
   map_object_batch_count: number;
   destroyed_map_props: DestroyedMapProp[];
   urn_tracking_available: boolean;
+  camp_timer_data_available: boolean;
+  player_deaths: PlayerDeathMapEvent[];
   map_object_sample_interval_ticks: number;
   tick_interval_seconds: number;
   field_sample_interval: number;
@@ -262,6 +283,9 @@ let isBusy = false;
 let currentPlayerSnapshots: PlayerSnapshot[] = [];
 let currentMapObjectSnapshots: MapObjectSnapshot[] = [];
 let currentDestroyedMapProps: DestroyedMapProp[] = [];
+let currentDeathEvents: PlayerDeathMapEvent[] = [];
+let campTimerDataAvailable = false;
+let replayElevationBaselineZ: number | null = null;
 let nextInspectionId = 0;
 let activeInspectionId = 0;
 let playerSampleBatches = new Map<number, PlayerSnapshot[]>();
@@ -277,15 +301,24 @@ let mapLayerVisibility = {
   props: true,
   troopers: true,
   objectives: true,
+  camps: true,
+  pickups: true,
   urn: true,
   sinners: true,
   interactables: true,
+  deaths: true,
+};
+let mapArtLayerVisibility = {
+  tunnels: false,
+  ratTunnels: false,
 };
 let currentSnapshotIndex = 0;
 let mapTeamOrder: number[] = [];
 let currentReplayMapName = "";
+let currentReplayBuildNumber = "";
 let deadlockMapRadius = 0;
 let deadlockMapAssetVersion: number | null = null;
+let mapAssetVersionMatchesReplay = false;
 let deadlockMapAssetsReady = false;
 let deadlockMapAssetsPromise: Promise<void> | null = null;
 let mapLoadGeneration = 0;
