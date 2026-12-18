@@ -639,7 +639,7 @@ function formatSampleValue(value: number | null, digits = 0): string {
   return value.toLocaleString(undefined, { maximumFractionDigits: digits });
 }
 
-function hasWorldPosition(player: PlayerSample): boolean {
+function hasWorldPosition(player: { x: number | null; y: number | null }): boolean {
   return player.x !== null && player.y !== null &&
     Number.isFinite(player.x) && Number.isFinite(player.y);
 }
