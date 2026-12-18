@@ -1,4 +1,9 @@
 use boon::{FieldValue, Parser};
+use boon_proto::proto::{
+    CCitadelUserMessageImportantAbilityUsed, CCitadelUserMsgAbilityNotify,
+    CMsgBulletImpact, CMsgFireBullets, CMsgVector,
+};
+use prost::Message;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
@@ -114,6 +119,7 @@ struct EventFieldRow { event_name: String, field_names: Vec<String> }
 struct PlayerSample {
     // Anonymous 0-based controller slot. Names and Steam IDs are never read.
     slot: u8,
+    entity_index: Option<i32>,
     team_num: Option<i64>,
     hero_id: Option<i64>,
     x: Option<f32>,
@@ -226,6 +232,81 @@ struct PlayerDeathMapEvent {
     z: Option<f32>,
 }
 
+#[derive(Debug, Serialize, Clone)]
+struct ProjectileMapEvent {
+    tick: i32,
+    time_seconds: f64,
+    // "fire" is a sampled shot path; "impact" is an observed hit/trace.
+    kind: &'static str,
+    start_x: f32,
+    start_y: f32,
+    start_z: f32,
+    end_x: f32,
+    end_y: f32,
+    end_z: f32,
+    shooter_entity_index: Option<i32>,
+    shot_id: Option<u32>,
+    bullet_count: Option<u32>,
+    damage: Option<u32>,
+    travel_time_seconds: f32,
+    fired_from_gun: bool,
+    ability_as_bullet: bool,
+    is_estimated_path: bool,
+}
+
+#[derive(Debug, Serialize, Clone)]
+struct AbilityMapEvent {
+    tick: i32,
+    time_seconds: f64,
+    // "used" records a game-authored ability-use notification;
+    // "notify" records an ability impact/contact notification.
+    event_kind: &'static str,
+    actor_entity_index: Option<i32>,
+    victim_entity_index: Option<i32>,
+    ability_id: Option<u32>,
+    ability_name: Option<String>,
+    status_impact: Option<u32>,
+}
+
+fn finite_vector(vector: Option<&CMsgVector>) -> Option<[f32; 3]> {
+    let vector = vector?;
+    let position = [vector.x?, vector.y?, vector.z?];
+    position.iter().all(|value| value.is_finite()).then_some(position)
+}
+
+fn fire_bullet_endpoint(
+    message: &CMsgFireBullets,
+    origin: [f32; 3],
+) -> Option<([f32; 3], bool)> {
+    if let Some(target) = finite_vector(message.target_pos.as_ref()) {
+        let distance = ((target[0] - origin[0]).powi(2)
+            + (target[1] - origin[1]).powi(2)
+            + (target[2] - origin[2]).powi(2))
+            .sqrt();
+        if distance.is_finite() && distance > 1.0 {
+            return Some((target, false));
+        }
+    }
+
+    let angles = message.angles.as_ref().or(message.angles_original.as_ref())?;
+    let pitch = angles.x?.to_radians();
+    let yaw = angles.y?.to_radians();
+    let range = message.max_range
+        .filter(|value| value.is_finite() && *value > 1.0 && *value <= 30_000.0)?;
+    let direction = [
+        pitch.cos() * yaw.cos(),
+        pitch.cos() * yaw.sin(),
+        -pitch.sin(),
+    ];
+    let endpoint = [
+        origin[0] + direction[0] * range,
+        origin[1] + direction[1] * range,
+        origin[2] + direction[2] * range,
+    ];
+    endpoint.iter().all(|value| value.is_finite())
+        .then_some((endpoint, true))
+}
+
 #[derive(Debug, Default)]
 struct FieldStats {
     // Internal only; slot + serial prevents reuse from inflating distinct entity counts.
@@ -256,6 +337,8 @@ struct ReplayPreflightReport {
     urn_tracking_available: bool,
     camp_timer_data_available: bool,
     player_deaths: Vec<PlayerDeathMapEvent>,
+    projectile_events: Vec<ProjectileMapEvent>,
+    ability_events: Vec<AbilityMapEvent>,
     map_object_sample_interval_ticks: i32,
     parse_duration_ms: u64,
     notes: String,
@@ -612,14 +695,15 @@ fn inspect_replay_file(
     };
     let player_sample_interval = sample_interval_ticks(tick_interval_seconds);
 
-    // Event names/field names are diagnostic metadata. The map only retains anonymous
-    // victim coordinates for player_death events; identifiers and other event values
-    // are intentionally discarded.
+    // Keep only map-safe, numeric event data. No player names, Steam IDs, or account
+    // identifiers are copied into the replay map report.
     let mut event_counts = BTreeMap::<String, usize>::new();
     let mut event_field_names = BTreeMap::<String, BTreeSet<String>>::new();
     let events = parser.events(None)
         .map_err(|error| format!("Could not decode replay events: {error}"))?;
     let mut player_deaths = Vec::<PlayerDeathMapEvent>::new();
+    let mut projectile_events = Vec::<ProjectileMapEvent>::new();
+    let mut ability_events = Vec::<AbilityMapEvent>::new();
     for event in &events {
         *event_counts.entry(event.name.to_string()).or_default() += 1;
         if !event.keys.is_empty() {
@@ -645,7 +729,113 @@ fn inspect_replay_file(
                 });
             }
         }
+
+        let event_time = f64::from(event.tick) * tick_interval_seconds;
+        match event.msg_type {
+            // Game-event protobufs: recorded firing ray and actual bullet impact trace.
+            450 => {
+                if let Ok(message) = CMsgFireBullets::decode(event.payload.as_slice()) {
+                    if message.fired_from_gun.unwrap_or(true) || message.ability_as_bullet.unwrap_or(false) {
+                        if let Some(origin) = finite_vector(message.origin.as_ref()) {
+                            if let Some((endpoint, is_estimated_path)) = fire_bullet_endpoint(&message, origin) {
+                                let distance = ((endpoint[0] - origin[0]).powi(2)
+                                    + (endpoint[1] - origin[1]).powi(2)
+                                    + (endpoint[2] - origin[2]).powi(2))
+                                    .sqrt();
+                                let speed = message.bullet_speed_override
+                                    .filter(|value| value.is_finite() && *value > 1.0 && *value <= 50_000.0);
+                                let travel_time_seconds = speed
+                                    .map(|value| distance / value)
+                                    .filter(|value| value.is_finite())
+                                    .unwrap_or(0.16)
+                                    .clamp(0.04, 0.75);
+                                projectile_events.push(ProjectileMapEvent {
+                                    tick: event.tick,
+                                    time_seconds: event_time,
+                                    kind: "fire",
+                                    start_x: origin[0],
+                                    start_y: origin[1],
+                                    start_z: origin[2],
+                                    end_x: endpoint[0],
+                                    end_y: endpoint[1],
+                                    end_z: endpoint[2],
+                                    shooter_entity_index: message.shooter_entity.filter(|index| *index >= 0),
+                                    shot_id: message.shot_id,
+                                    bullet_count: Some(message.bullets_override.unwrap_or(1)),
+                                    damage: None,
+                                    travel_time_seconds,
+                                    fired_from_gun: message.fired_from_gun.unwrap_or(true),
+                                    ability_as_bullet: message.ability_as_bullet.unwrap_or(false),
+                                    is_estimated_path,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            461 => {
+                if let Ok(message) = CMsgBulletImpact::decode(event.payload.as_slice()) {
+                    if let (Some(start), Some(end)) = (
+                        finite_vector(message.trace_start.as_ref()),
+                        finite_vector(message.impact_origin.as_ref()),
+                    ) {
+                        projectile_events.push(ProjectileMapEvent {
+                            tick: event.tick,
+                            time_seconds: event_time,
+                            kind: "impact",
+                            start_x: start[0],
+                            start_y: start[1],
+                            start_z: start[2],
+                            end_x: end[0],
+                            end_y: end[1],
+                            end_z: end[2],
+                            shooter_entity_index: boon::protobuf_handle_index(message.shooter_ehandle),
+                            shot_id: None,
+                            bullet_count: None,
+                            damage: message.damage,
+                            travel_time_seconds: 0.12,
+                            fired_from_gun: true,
+                            ability_as_bullet: false,
+                            is_estimated_path: false,
+                        });
+                    }
+                }
+            }
+            // Citadel user messages: an ability-use signal and an ability contact signal.
+            365 => {
+                if let Ok(message) = CCitadelUserMessageImportantAbilityUsed::decode(event.payload.as_slice()) {
+                    ability_events.push(AbilityMapEvent {
+                        tick: event.tick,
+                        time_seconds: event_time,
+                        event_kind: "used",
+                        actor_entity_index: boon::protobuf_handle_index(message.caster)
+                            .or_else(|| boon::protobuf_handle_index(message.player)),
+                        victim_entity_index: None,
+                        ability_id: None,
+                        ability_name: message.ability_name.filter(|name| !name.trim().is_empty()),
+                        status_impact: None,
+                    });
+                }
+            }
+            338 => {
+                if let Ok(message) = CCitadelUserMsgAbilityNotify::decode(event.payload.as_slice()) {
+                    ability_events.push(AbilityMapEvent {
+                        tick: event.tick,
+                        time_seconds: event_time,
+                        event_kind: "notify",
+                        actor_entity_index: boon::protobuf_handle_index(message.attacker),
+                        victim_entity_index: boon::protobuf_handle_index(message.victim),
+                        ability_id: message.ability_id,
+                        ability_name: None,
+                        status_impact: message.status_impact,
+                    });
+                }
+            }
+            _ => {}
+        }
     }
+    projectile_events.sort_by(|a, b| a.time_seconds.total_cmp(&b.time_seconds));
+    ability_events.sort_by(|a, b| a.time_seconds.total_cmp(&b.time_seconds));
     let game_event_count = events.len();
     drop(events);
 
@@ -990,6 +1180,7 @@ fn inspect_replay_file(
 
                 players.push(PlayerSample {
                     slot,
+                    entity_index: pawn.map(|player_pawn| player_pawn.index),
                     team_num,
                     hero_id: optional_i64(controller, controller_hero_id_key),
                     x: position.map(|xyz| xyz.0),
@@ -1247,12 +1438,16 @@ fn inspect_replay_file(
         urn_tracking_available,
         camp_timer_data_available,
         player_deaths,
+        projectile_events,
+        ability_events,
         map_object_sample_interval_ticks: map_object_sample_interval,
         parse_duration_ms,
         notes: format!(
-            "This is a local parser inspection report. Player samples use anonymous slots and never include names or Steam IDs. Player and moving-object timelines are streamed in bounded batches; moving map samples are approximately 10 Hz. Entities outside the PVS remain as faded last-seen markers while their cached state exists. Fixed boxes, statues, camps and interactables are loaded from versioned map assets. Static breakable markers are removed on a confirmed zero-health observation or Boon Deleted transition; LeftPvs alone is not destruction. Neutral-camp/Mid-Boss timer data is available in this replay: {}. Urn carrier state is tracked from the golden-idol modifier catalog (available: {}).",
+            "This is a local parser inspection report. Player samples use anonymous slots and never include names or Steam IDs. Player and moving-object timelines are streamed in bounded batches; moving map samples are approximately 10 Hz. Entities outside the PVS remain as faded last-seen markers while their cached state exists. Fixed boxes, statues, camps and interactables are loaded from versioned map assets. Static breakable markers are removed on a confirmed zero-health observation or Boon Deleted transition; LeftPvs alone is not destruction. Neutral-camp/Mid-Boss timer data is available in this replay: {}. Urn carrier state is tracked from the golden-idol modifier catalog (available: {}). Recorded projectile events: {}; ability-use/contact events: {}.",
             camp_timer_data_available,
-            urn_tracking_available
+            urn_tracking_available,
+            projectile_events.len(),
+            ability_events.len()
         ),
     })
 }
@@ -1260,6 +1455,32 @@ fn inspect_replay_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    #[test]
+    fn fire_bullet_path_prefers_recorded_target_and_marks_direction_paths_estimated() {
+        let mut message = CMsgFireBullets::default();
+        message.origin = Some(CMsgVector {
+            x: Some(10.0), y: Some(20.0), z: Some(30.0),
+        });
+        message.target_pos = Some(CMsgVector {
+            x: Some(110.0), y: Some(120.0), z: Some(130.0),
+        });
+        let (target, estimated) = fire_bullet_endpoint(&message, [10.0, 20.0, 30.0]).unwrap();
+        assert_eq!(target, [110.0, 120.0, 130.0]);
+        assert!(!estimated);
+
+        message.target_pos = None;
+        message.angles = Some(boon_proto::proto::CMsgQAngle {
+            x: Some(0.0), y: Some(0.0), z: Some(0.0),
+        });
+        message.max_range = Some(100.0);
+        let (target, estimated) = fire_bullet_endpoint(&message, [10.0, 20.0, 30.0]).unwrap();
+        assert!(estimated);
+        assert!((target[0] - 110.0).abs() < 0.001);
+        assert!((target[1] - 20.0).abs() < 0.001);
+        assert!((target[2] - 30.0).abs() < 0.001);
+    }
 
     #[test]
     fn optional_replay_metadata_is_serialized_without_option_debug_text() {
