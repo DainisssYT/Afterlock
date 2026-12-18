@@ -52,7 +52,7 @@ The schema inventory samples field paths and primitive types. The separate playe
 
 The distinct-entity count means: unique entity slot + serial pairs where that field was seen at least once in the sampled, active snapshots. It is not a count of the full world population.
 
-**Important PVS limitation:** Source 2 retains entities that leave the client's potentially visible set, marking them inactive. An inactive entity is not necessarily destroyed or absent from the world. The UI therefore counts only currently active entities, and lack of an active sample must not be interpreted as proof that an object does not exist. See the Boon/pbdems2 entity lifecycle guide.
+**Important PVS limitation:** Source 2 retains entities that leave the client's potentially visible set, marking them inactive. An inactive entity is not necessarily destroyed or absent from the world. Map/player timelines preserve the last decoded coordinates and render those samples as faded "last seen" markers while the entity remains in Boon's container. These stale markers are not live positions and do not move after the last update. A missing/deleted entity is handled separately; a PVS departure alone is never used as proof of destruction. This preserves the last known location, but it cannot reveal movement that happened outside the recorded PVS. See the Boon/pbdems2 entity lifecycle guide.
 
 ## Data availability matrix
 
@@ -79,7 +79,7 @@ The distinct-entity count means: unique entity slot + serial pairs where that fi
 | Soul Urn / buff statues | Idol/Rejuvenator and statue-related class definitions exist | Not validated |
 | Death events | 76 legacy player_death events in the supplied replay; victim_x/y/z are copied without player IDs | Timestamped X markers appear only when coordinates are near a sampled player; coordinate basis/accuracy still need replay validation |
 | Damage / pickup / break events | Damage and Soul Bag pickup user-message types are present; breakable spawn/break behavior is not established | Partially observed; not validated |
-| Static positions for intact breakables | Not built; PVS and breakable events may not expose all intact-object positions | Not validated |
+| Static positions for intact breakables | Versioned map API placements show known wooden/tough crate and statue spawn locations; parser state augments them while entities are active/last-seen | Map placements are visible; not every map build or custom-spawned breakable is guaranteed to be represented |
 | Map image / geometry rights | Not determined by replay parsing | Manual rights check required |
 
 ## What is still required to complete Stage 0
