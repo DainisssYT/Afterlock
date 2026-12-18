@@ -178,7 +178,7 @@ fn is_destroyable_map_prop_class(class_name: &str) -> bool {
     DESTROYABLE_MAP_PROP_CLASSES.contains(&class_name)
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct BreakableState {
     class_name: String,
     subclass_id: u32,
@@ -187,7 +187,7 @@ struct BreakableState {
     z: f32,
 }
 
-#[derive(Debug, Serialize, Clone, Copy)]
+#[derive(Debug, Serialize, Clone)]
 struct DestroyedMapProp {
     tick: i32,
     time_seconds: f64,
