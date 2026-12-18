@@ -123,7 +123,7 @@ export function visibleStaticMapMarkers(markers, destroyedProps, timeSeconds, ma
   for (const event of events) {
     const allowedKinds = event.class_name === "CCitadel_Nano_Predatory_Statue"
       ? new Set(["golden_statue"])
-      : event.class_name === "CCitadel_BreakableProp"
+      : ["CCitadel_BreakableProp", "CItemCrate", "CBreakableProp", "CBreakable"].includes(event.class_name)
         ? new Set(["wooden_crate", "metal_crate", "crate", "breakable"])
         : BREAKABLE_STATIC_KINDS;
     let nearest = -1;
@@ -146,4 +146,73 @@ export function visibleStaticMapMarkers(markers, destroyedProps, timeSeconds, ma
 
 function hasPosition(player) {
   return player && Number.isFinite(player.x) && Number.isFinite(player.y);
+}
+
+
+/**
+ * Estimate a replay-relative ground reference from the lower decile of player
+ * Z samples. This is only a visual reference; it does not identify real floors.
+ */
+export function estimateElevationBaseline(playerSnapshots) {
+  if (!Array.isArray(playerSnapshots)) return null;
+  const heights = [];
+  for (const snapshot of playerSnapshots) {
+    for (const player of snapshot?.players ?? []) {
+      if (Number.isFinite(player?.z)) heights.push(player.z);
+    }
+  }
+  if (heights.length < 10) return null;
+  heights.sort((a, b) => a - b);
+  return heights[Math.floor((heights.length - 1) * 0.1)];
+}
+
+export function scaleForElevation(z, baseline) {
+  if (!Number.isFinite(z) || !Number.isFinite(baseline)) return 1;
+  return Math.max(0.75, Math.min(1.35, 1 + (z - baseline) / 4096));
+}
+
+/**
+ * Keep death markers only when their legacy-event victim coordinate agrees
+ * with a sampled player position near the same replay timestamp.
+ */
+export function filterPlausibleDeathEvents(events, playerSnapshots, maxDistance = 1024) {
+  if (!Array.isArray(events) || !Array.isArray(playerSnapshots) ||
+      !Number.isFinite(maxDistance) || maxDistance < 0) return [];
+  return events.filter(event => {
+    if (!Number.isFinite(event?.time_seconds) ||
+        !Number.isFinite(event?.x) || !Number.isFinite(event?.y)) return false;
+    const players = interpolatePlayerPositions(playerSnapshots, event.time_seconds);
+    return players.some(player => hasPosition(player) &&
+      Math.hypot(player.x - event.x, player.y - event.y) <= maxDistance);
+  });
+}
+
+/**
+ * Resolve absolute game-time camp spawn clocks against the replay's sampled
+ * game clock. This keeps countdowns paused when the game clock itself pauses.
+ */
+export function getCampTimersAtTime(snapshots, timeSeconds) {
+  const index = findSnapshotIndexAtOrBefore(snapshots, timeSeconds);
+  if (index < 0) return [];
+  const current = snapshots[index];
+  const next = snapshots[index + 1];
+  let gameTime = Number.isFinite(current?.game_time_seconds)
+    ? current.game_time_seconds
+    : null;
+  if (gameTime !== null && next &&
+      Number.isFinite(next.game_time_seconds) &&
+      next.time_seconds > current.time_seconds &&
+      timeSeconds > current.time_seconds) {
+    const progress = Math.max(0, Math.min(1,
+      (timeSeconds - current.time_seconds) / (next.time_seconds - current.time_seconds),
+    ));
+    gameTime += (next.game_time_seconds - gameTime) * progress;
+  }
+  if (gameTime === null) return [];
+  return (current.camp_timers ?? []).map(timer => ({
+    ...timer,
+    seconds_until_spawn: Number.isFinite(timer?.next_spawn_game_time)
+      ? Math.max(0, timer.next_spawn_game_time - gameTime)
+      : null,
+  }));
 }
