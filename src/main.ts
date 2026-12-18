@@ -690,7 +690,7 @@ function collectStaticMapMarkers(
     ["golden_statues", "golden_statue"],
     ["soul_urn_pads", "urn_pad"],
     ["soul_urn_spawns", "urn_spawn"],
-    ["healing_snacks", "healing_snack"],
+    ["healing_snacks", "healing_snack_spawn"],
     ["shops", "shop"],
     ["base_sentries", "base_sentry"],
     ["bells", "bell"],
@@ -723,27 +723,37 @@ function collectStaticMapMarkers(
     const position = camp?.position;
     if (!Array.isArray(position) || position.length < 2 ||
         !Number.isFinite(position[0]) || !Number.isFinite(position[1])) continue;
+    const campKind = camp.kind?.toLowerCase() ?? "unknown";
     markers.push({
-      kind: camp.kind?.toLowerCase() === "casino" ? "sinners_sacrifice" : "neutral_camp",
+      kind: campKind === "casino" ? "sinners_sacrifice" : "neutral_camp",
       x: position[0],
       y: position[1],
       z: Number.isFinite(position[2]) ? position[2] : 0,
       team: null,
+      label: campKind === "casino" ? "SS"
+        : campKind === "small" ? "S"
+        : campKind === "medium" ? "M"
+        : campKind === "large" ? "L"
+        : campKind === "super" ? "X"
+        : "C",
     });
   }
   return markers;
 }
 
 function isMapLayerEnabled(kind: string): boolean {
-  if (["wooden_crate", "metal_crate", "crate", "golden_statue", "breakable", "healing_snack", "soul_bag", "rejuvenator"].includes(kind)) {
+  if (["wooden_crate", "metal_crate", "crate", "golden_statue", "breakable"].includes(kind)) {
     return mapLayerVisibility.props;
   }
-  if (kind === "trooper" || kind === "neutral" || kind === "neutral_camp") return mapLayerVisibility.troopers;
+  if (kind === "trooper" || kind === "neutral") return mapLayerVisibility.troopers;
+  if (kind === "neutral_camp") return mapLayerVisibility.camps;
   if (["guardian", "walker", "base_guardian", "shrine", "patron", "mid_boss"].includes(kind)) {
     return mapLayerVisibility.objectives;
   }
+  if (["healing_snack", "soul_bag", "rejuvenator"].includes(kind)) return mapLayerVisibility.pickups;
   if (["urn", "urn_pad", "urn_spawn"].includes(kind)) return mapLayerVisibility.urn;
   if (kind === "sinners_sacrifice") return mapLayerVisibility.sinners;
+  if (kind === "death") return mapLayerVisibility.deaths;
   return mapLayerVisibility.interactables;
 }
 
@@ -763,14 +773,28 @@ function drawMapSymbol(
   y: number,
   kind: string,
   colour: string,
+  scale = 1,
+  labelOverride?: string,
 ): void {
   context.save();
   context.translate(x, y);
+  context.scale(scale, scale);
   context.fillStyle = colour;
   context.strokeStyle = "#101820";
   context.lineWidth = 1.4;
 
-  if (kind === "wooden_crate" || kind === "metal_crate" || kind === "crate" || kind === "breakable") {
+  if (kind === "death") {
+    context.beginPath();
+    context.arc(0, 0, 8, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
+    context.strokeStyle = "#fff4f4";
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(-3.5, -3.5); context.lineTo(3.5, 3.5);
+    context.moveTo(3.5, -3.5); context.lineTo(-3.5, 3.5);
+    context.stroke();
+  } else if (kind === "wooden_crate" || kind === "metal_crate" || kind === "crate" || kind === "breakable") {
     const size = kind === "metal_crate" ? 5.2 : 4.7;
     context.fillRect(-size, -size, size * 2, size * 2);
     context.strokeRect(-size, -size, size * 2, size * 2);
@@ -800,11 +824,11 @@ function drawMapSymbol(
       crate: "BOX",
       neutral_camp: "C",
       urn_pad: "UP", urn_spawn: "U", rejuvenator: "R", healing_snack: "+",
-      soul_bag: "$", shop: "SH", base_sentry: "BS", bell: "B",
+      healing_snack_spawn: "+", soul_bag: "$", shop: "SH", base_sentry: "BS", bell: "B",
       bounce_pad: "↗", bridge_buff: "BB", climb_rope: "CR",
       cosmic_veil: "CV", steam_vent: "V", teleporter: "T", unstable_rift: "R",
     };
-    const label = labels[kind] ?? "?";
+    const label = labelOverride ?? labels[kind] ?? "?";
     const radius = label.length > 1 ? 9 : 7.5;
     context.beginPath();
     context.arc(0, 0, radius, 0, Math.PI * 2);
