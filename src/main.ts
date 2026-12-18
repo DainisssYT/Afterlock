@@ -287,6 +287,7 @@ let currentPlayerSnapshots: PlayerSnapshot[] = [];
 let currentMapObjectSnapshots: MapObjectSnapshot[] = [];
 let currentDestroyedMapProps: DestroyedMapProp[] = [];
 let currentDeathEvents: PlayerDeathMapEvent[] = [];
+let lastSeenMapObjectMarkers = 0;
 let campTimerDataAvailable = false;
 let replayElevationBaselineZ: number | null = null;
 let nextInspectionId = 0;
@@ -932,6 +933,7 @@ function drawMapObjects(
   viewport: { x: number; y: number; width: number; height: number },
 ): number {
   let drawn = 0;
+  lastSeenMapObjectMarkers = 0;
   const dynamic = getMapObjectsAtTime(timeSeconds);
   const visibleStaticMarkers = visibleStaticMapMarkers(
     currentStaticMapMarkers,
@@ -1005,6 +1007,7 @@ function drawMapObjects(
     const scale = scaleForElevation(object.z, replayElevationBaselineZ);
     context.save();
     context.globalAlpha = object.is_stale ? 0.38 : 1;
+    if (object.is_stale) lastSeenMapObjectMarkers += 1;
     drawMapSymbol(context, point.x, point.y, object.kind, colour, scale);
     const showObjectiveHealth = ["guardian", "walker", "base_guardian", "shrine", "patron", "mid_boss", "sinners_sacrifice"].includes(object.kind);
     drawMapHealthBar(
@@ -1359,8 +1362,12 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
   if (trailCanvas) context.drawImage(trailCanvas, 0, 0, rect.width, rect.height);
 
   const visibleMapObjectCount = drawMapObjects(context, project, timeSeconds, viewport);
+  const lastSeenPlayers = visiblePlayers.filter((player) => player.is_stale).length;
   mapPositionCount.textContent = visiblePlayers.length + " / 12 players · " +
-    visibleMapObjectCount.toLocaleString() + " map markers";
+    visibleMapObjectCount.toLocaleString() + " map markers" +
+    ((lastSeenPlayers + lastSeenMapObjectMarkers) > 0
+      ? " · " + (lastSeenPlayers + lastSeenMapObjectMarkers) + " last seen"
+      : "");
 
   const currentPlayers = snapshot
     ? displayedPlayers.filter((player) =>
@@ -1418,6 +1425,8 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
     context.textAlign = "left";
     context.fillText("P" + (player.slot + 1), 12, -9);
     context.restore();
+    context.save();
+    context.globalAlpha = player.is_stale ? 0.38 : 1;
     drawMapHealthBar(
       context,
       point.x,
@@ -1426,6 +1435,7 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
       player.max_health,
       20 * elevationScale,
     );
+    context.restore();
   }
 
   if (currentPlayers.length === 0) {
@@ -1662,7 +1672,8 @@ function renderReport(report: ReplayPreflightReport): void {
         Number.isFinite(event.time_seconds) && Number.isFinite(event.x) && Number.isFinite(event.y),
       )
     : [];
-  currentDeathEvents = filterPlausibleDeathEvents(report.player_deaths ?? [], currentPlayerSnapshots);
+  currentDeathEvents = filterPlausibleDeathEvents(report.player_deaths ?? [], currentPlayerSnapshots)
+    .sort((a, b) => a.time_seconds - b.time_seconds);
   campTimerDataAvailable = report.camp_timer_data_available === true;
   replayElevationBaselineZ = estimateElevationBaseline(currentPlayerSnapshots);
   currentReplayBuildNumber = report.build_number || "";
