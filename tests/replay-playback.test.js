@@ -375,3 +375,65 @@ test("ability use and contact notifications appear briefly at their replay times
   assert.equal(abilityEventsVisibleAtTime(events, 2.1)[0].event_kind, "notify");
   assert.deepEqual(abilityEventsVisibleAtTime(events, 2.91), []);
 });
+
+test("player perspective camera angles interpolate smoothly, including yaw wraparound", async () => {
+  const { interpolatePlayerPerspective } = await import("../src/player-perspective.js");
+  const snapshots = [
+    {
+      time_seconds: 0,
+      players: [{
+        slot: 2, x: 0, y: 0, z: 10,
+        camera_pitch: 30, camera_yaw: 170, camera_roll: 0,
+        camera_height: 64, is_stale: false,
+      }],
+    },
+    {
+      time_seconds: 1,
+      players: [{
+        slot: 2, x: 100, y: 0, z: 10,
+        camera_pitch: 50, camera_yaw: -170, camera_roll: 0,
+        camera_height: 80, is_stale: false,
+      }],
+    },
+  ];
+  const sample = interpolatePlayerPerspective(snapshots, 0.5, 2);
+  assert.equal(sample.x, 50);
+  assert.equal(sample.camera_pitch, 40);
+  assert.equal(sample.camera_yaw, -180);
+  assert.equal(sample.camera_height, 72);
+  assert.equal(interpolatePlayerPerspective(snapshots, 0.5, 8), null);
+});
+
+test("perspective projection places forward points at the horizon centre and rejects points behind", async () => {
+  const { projectPerspectivePoint } = await import("../src/player-perspective.js");
+  const camera = {
+    x: 0, y: 0, z: 64,
+    camera_pitch: 0, camera_yaw: 0,
+  };
+  const viewport = { width: 400, height: 240 };
+  const forward = projectPerspectivePoint(camera, { x: 1000, y: 0, z: 64 }, viewport);
+  assert.ok(forward);
+  assert.ok(Math.abs(forward.x - 200) < 1e-9);
+  assert.ok(Math.abs(forward.y - 124.8) < 1e-9);
+  assert.equal(projectPerspectivePoint(camera, { x: -100, y: 0, z: 64 }, viewport), null);
+});
+
+test("pitch-aware perspective projection centres a point along the downward view ray", async () => {
+  const { projectPerspectivePoint } = await import("../src/player-perspective.js");
+  const pitch = 50;
+  const radians = pitch * Math.PI / 180;
+  const distance = 1000;
+  const camera = {
+    x: 0, y: 0, z: 100,
+    camera_pitch: pitch, camera_yaw: 0,
+  };
+  const point = {
+    x: Math.cos(radians) * distance,
+    y: 0,
+    z: 100 - Math.sin(radians) * distance,
+  };
+  const projected = projectPerspectivePoint(camera, point, { width: 500, height: 300 });
+  assert.ok(projected);
+  assert.ok(Math.abs(projected.x - 250) < 1e-8);
+  assert.ok(Math.abs(projected.y - 156) < 1e-8);
+});
