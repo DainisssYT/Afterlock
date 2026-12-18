@@ -321,3 +321,57 @@ test("players retain their stale last-seen flag through interpolation", () => {
   ];
   assert.equal(interpolatePlayerPositions(snapshots, 1)[0].is_stale, true);
 });
+
+test("gunfire tracer moves along its recorded path and disappears after travel time", async () => {
+  const { projectilesVisibleAtTime } = await import("../src/replay-playback.js");
+  const event = {
+    tick: 64, time_seconds: 1, kind: "fire",
+    start_x: 0, start_y: 0, start_z: 0,
+    end_x: 100, end_y: 50, end_z: 0,
+    shooter_entity_index: 42, shot_id: 7, bullet_count: 1, damage: null,
+    travel_time_seconds: 0.2, fired_from_gun: true,
+    ability_as_bullet: false, is_estimated_path: false,
+  };
+  assert.deepEqual(projectilesVisibleAtTime([event], 0.99), []);
+  const [halfway] = projectilesVisibleAtTime([event], 1.1);
+  assert.equal(halfway.progress, 0.5);
+  assert.equal(halfway.end_x, 100);
+  assert.deepEqual(projectilesVisibleAtTime([event], 1.21), []);
+});
+
+test("observed bullet impact retains its damage value while the hit effect fades", async () => {
+  const { projectilesVisibleAtTime } = await import("../src/replay-playback.js");
+  const event = {
+    tick: 128, time_seconds: 2, kind: "impact",
+    start_x: 10, start_y: 20, start_z: 0,
+    end_x: 80, end_y: 90, end_z: 0,
+    shooter_entity_index: 42, shot_id: null, bullet_count: null, damage: 35,
+    travel_time_seconds: 0.12, fired_from_gun: true,
+    ability_as_bullet: false, is_estimated_path: false,
+  };
+  assert.deepEqual(projectilesVisibleAtTime([event], 1.99), []);
+  const [hit] = projectilesVisibleAtTime([event], 2.1);
+  assert.equal(hit.damage, 35);
+  assert.ok(hit.alpha > 0 && hit.alpha < 1);
+  assert.deepEqual(projectilesVisibleAtTime([event], 2.46), []);
+});
+
+test("ability use and contact notifications appear briefly at their replay times", async () => {
+  const { abilityEventsVisibleAtTime } = await import("../src/replay-playback.js");
+  const events = [
+    {
+      tick: 64, time_seconds: 1, event_kind: "used",
+      actor_entity_index: 42, player_entity_index: 4, victim_entity_index: null,
+      ability_id: null, ability_name: "Dash", status_impact: null,
+    },
+    {
+      tick: 128, time_seconds: 2, event_kind: "notify",
+      actor_entity_index: 42, player_entity_index: null, victim_entity_index: 8,
+      ability_id: 3, ability_name: null, status_impact: 1,
+    },
+  ];
+  assert.deepEqual(abilityEventsVisibleAtTime(events, 0.99), []);
+  assert.equal(abilityEventsVisibleAtTime(events, 1.1)[0].ability_name, "Dash");
+  assert.equal(abilityEventsVisibleAtTime(events, 2.1)[0].event_kind, "notify");
+  assert.deepEqual(abilityEventsVisibleAtTime(events, 2.91), []);
+});
