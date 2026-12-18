@@ -421,6 +421,7 @@ function showToast(message: string): void {
 
 function showBusy(fileName: string): void {
   stopPlayback();
+  closePlayerFollowPanel(false);
   isBusy = true;
   mapLoadGeneration += 1;
   deadlockMapAssetsPromise = null;
@@ -442,6 +443,7 @@ function showBusy(fileName: string): void {
 function showError(message: string): void {
   isBusy = false;
   stopPlayback();
+  closePlayerFollowPanel(false);
   mapLoadGeneration += 1;
   deadlockMapAssetsPromise = null;
   currentReplayMapName = "";
@@ -2683,6 +2685,8 @@ function clearReplay(): void {
   if (isBusy) return;
 
   stopPlayback();
+  closePlayerFollowPanel(false);
+  currentMapPlayerHitTargets = [];
   currentPlayerSnapshots = [];
   currentMapObjectSnapshots = [];
   currentDestroyedMapProps = [];
@@ -2754,6 +2758,23 @@ document.querySelectorAll<HTMLInputElement>("[data-map-art-layer]").forEach((inp
   });
 });
 
+playerMapCanvas.addEventListener("click", handlePlayerMapClick);
+playerMapCanvas.addEventListener("pointermove", handlePlayerMapPointerMove);
+playerMapCanvas.addEventListener("pointerleave", () => {
+  playerMapCanvas.style.cursor = "default";
+});
+
+playerFollowCloseButton.addEventListener("click", () => closePlayerFollowPanel());
+playerFollowExpandButton.addEventListener("click", togglePlayerFollowExpanded);
+playerFollowMinimizeButton.addEventListener("click", togglePlayerFollowMinimized);
+playerFollowHeader.addEventListener("pointerdown", beginPlayerFollowPanelDrag);
+playerFollowHeader.addEventListener("pointermove", movePlayerFollowPanelDrag);
+playerFollowHeader.addEventListener("pointerup", endPlayerFollowPanelDrag);
+playerFollowHeader.addEventListener("pointercancel", endPlayerFollowPanelDrag);
+playerFollowHeader.addEventListener("lostpointercapture", () => {
+  playerFollowPanelDragPointer = null;
+});
+
 playerSnapshotSlider.addEventListener("input", () => {
   stopPlayback();
   renderPlayerSnapshot(Number(playerSnapshotSlider.value));
@@ -2794,6 +2815,9 @@ mapRetryButton.addEventListener("click", () => {
 
 window.addEventListener("resize", () => {
   if (!playerMapCanvas.hidden) renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
+  if (!playerFollowPanel.hidden && playerFollowPanel.style.left !== "") {
+    setPlayerFollowPanelPosition(playerFollowPanel.offsetLeft, playerFollowPanel.offsetTop);
+  }
 });
 
 byId<HTMLButtonElement>("how-to-load").addEventListener("click", () => {
