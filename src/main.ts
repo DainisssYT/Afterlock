@@ -843,6 +843,68 @@ function drawMapSymbol(
   context.restore();
 }
 
+function drawMapHealthBar(
+  context: CanvasRenderingContext2D,
+  centreX: number,
+  topY: number,
+  health: number | null,
+  maxHealth: number | null,
+  width = 18,
+): void {
+  if (health === null || maxHealth === null || !Number.isFinite(health) ||
+      !Number.isFinite(maxHealth) || maxHealth <= 0) return;
+  const ratio = Math.max(0, Math.min(1, health / maxHealth));
+  const colour = ratio > 0.55 ? "#76d58b" : ratio > 0.25 ? "#e4c66a" : "#eb7b72";
+  context.save();
+  context.fillStyle = "rgba(5, 10, 15, 0.92)";
+  context.fillRect(centreX - width / 2 - 1, topY - 1, width + 2, 4);
+  context.fillStyle = "#34424e";
+  context.fillRect(centreX - width / 2, topY, width, 2);
+  context.fillStyle = colour;
+  context.fillRect(centreX - width / 2, topY, width * ratio, 2);
+  context.restore();
+}
+
+function formatCampCountdown(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds)) return "—";
+  if (seconds <= 0.5) return "READY";
+  const whole = Math.ceil(seconds);
+  return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0");
+}
+
+function drawCampTimerBadges(
+  context: CanvasRenderingContext2D,
+  project: (x: number, y: number) => { x: number; y: number } | null,
+  timeSeconds: number,
+): number {
+  const timers = getCampTimersAtTime(currentMapObjectSnapshots, timeSeconds);
+  let drawn = 0;
+  for (const timer of timers) {
+    if (timer.is_mid_boss ? !mapLayerVisibility.objectives : !mapLayerVisibility.camps) continue;
+    const point = project(timer.x, timer.y);
+    if (!point) continue;
+    const title = timer.is_mid_boss ? "MID BOSS" : "CAMP";
+    const text = title + " " + formatCampCountdown(timer.seconds_until_spawn);
+    context.save();
+    context.font = "700 8px Inter, sans-serif";
+    const width = Math.ceil(context.measureText(text).width) + 10;
+    const left = point.x + 10;
+    const top = point.y - 7;
+    context.fillStyle = "rgba(9, 15, 22, 0.9)";
+    context.fillRect(left, top, width, 14);
+    context.strokeStyle = timer.is_mid_boss ? "#b28be8" : "#e7b95b";
+    context.lineWidth = 1;
+    context.strokeRect(left, top, width, 14);
+    context.fillStyle = "#f4f6f8";
+    context.textAlign = "left";
+    context.textBaseline = "middle";
+    context.fillText(text, left + 5, top + 7);
+    context.restore();
+    drawn += 1;
+  }
+  return drawn;
+}
+
 function drawMapObjects(
   context: CanvasRenderingContext2D,
   project: (x: number, y: number) => { x: number; y: number } | null,
@@ -850,6 +912,7 @@ function drawMapObjects(
   viewport: { x: number; y: number; width: number; height: number },
 ): number {
   let drawn = 0;
+  const dynamic = getMapObjectsAtTime(timeSeconds);
   const visibleStaticMarkers = visibleStaticMapMarkers(
     currentStaticMapMarkers,
     currentDestroyedMapProps,
@@ -857,6 +920,12 @@ function drawMapObjects(
   );
   for (const marker of visibleStaticMarkers) {
     if (!isMapLayerEnabled(marker.kind)) continue;
+    // The static camp location remains as a fallback; while the live machine is
+    // present, use its replay position instead of drawing two overlapping icons.
+    if (marker.kind === "sinners_sacrifice" && dynamic.some(object =>
+      object.kind === "sinners_sacrifice" &&
+      Math.hypot(object.x - marker.x, object.y - marker.y) <= 512,
+    )) continue;
     const point = project(marker.x, marker.y);
     if (!point) continue;
     const colour = marker.kind === "wooden_crate" || marker.kind === "crate" ? "#ad835b"
@@ -865,7 +934,15 @@ function drawMapObjects(
       : marker.kind.startsWith("urn_") ? "#f3c65a"
       : marker.kind === "sinners_sacrifice" ? "#b28be8"
       : getMapTeamColour(marker.team);
-    drawMapSymbol(context, point.x, point.y, marker.kind, colour);
+    drawMapSymbol(
+      context,
+      point.x,
+      point.y,
+      marker.kind,
+      colour,
+      scaleForElevation(marker.z, replayElevationBaselineZ),
+      marker.label,
+    );
     drawn += 1;
   }
 
@@ -882,7 +959,6 @@ function drawMapObjects(
     drawn += 1;
   }
 
-  const dynamic = getMapObjectsAtTime(timeSeconds);
   for (const object of dynamic) {
     if (!isMapLayerEnabled(object.kind)) continue;
     const point = project(object.x, object.y);
@@ -903,10 +979,26 @@ function drawMapObjects(
       colour = "#b28be8";
     } else if (object.kind === "trooper") {
       colour = getMapTeamColour(object.team_num);
+    } else if (object.kind === "healing_snack") {
+      colour = "#83c98d";
     }
-    drawMapSymbol(context, point.x, point.y, object.kind, colour);
+    const scale = scaleForElevation(object.z, replayElevationBaselineZ);
+    drawMapSymbol(context, point.x, point.y, object.kind, colour, scale);
+    drawMapHealthBar(context, point.x, point.y + 10 * scale, object.health, object.max_health, 17 * scale);
     drawn += 1;
   }
+
+  if (mapLayerVisibility.deaths) {
+    for (const event of currentDeathEvents) {
+      if (event.time_seconds > timeSeconds) break;
+      const point = project(event.x, event.y);
+      if (!point) continue;
+      drawMapSymbol(context, point.x, point.y, "death", "#e87569");
+      drawn += 1;
+    }
+  }
+
+  drawn += drawCampTimerBadges(context, project, timeSeconds);
   return drawn;
 }
 
