@@ -126,6 +126,10 @@ struct PlayerSample {
     x: Option<f32>,
     y: Option<f32>,
     z: Option<f32>,
+    camera_pitch: Option<f32>,
+    camera_yaw: Option<f32>,
+    camera_roll: Option<f32>,
+    camera_height: Option<f32>,
     health: Option<i64>,
     max_health: Option<i64>,
     life_state: Option<i64>,
@@ -380,6 +384,15 @@ fn optional_i64(entity: &boon::Entity, key: Option<u64>) -> Option<i64> {
 fn optional_f32(entity: &boon::Entity, key: Option<u64>) -> Option<f32> {
     key.filter(|resolved| entity.fields.contains_key(resolved))
         .map(|resolved| entity.get_f32(Some(resolved)))
+}
+
+fn optional_qangle(entity: &boon::Entity, key: Option<u64>) -> Option<[f32; 3]> {
+    key.filter(|resolved| entity.fields.contains_key(resolved))
+        .and_then(|resolved| match entity.field_value(Some(resolved))? {
+            FieldValue::QAngle(values) => Some(*values),
+            _ => None,
+        })
+        .filter(|angles| angles.iter().all(|value| value.is_finite()))
 }
 
 fn has_confirmed_zero_health(health: Option<i64>, max_health: Option<i64>) -> bool {
@@ -851,6 +864,9 @@ fn inspect_replay_file(
     let mut pawn_max_health_key = None;
     let mut pawn_team_key = None;
     let mut pawn_life_state_key = None;
+    let mut pawn_camera_angles_key = None;
+    let mut pawn_eye_angles_key = None;
+    let mut pawn_camera_height_key = None;
     let mut pawn_current_souls_key = None;
     let mut pawn_spent_souls_key = None;
     let mut pawn_cell_keys = [None, None, None];
@@ -932,6 +948,11 @@ fn inspect_replay_file(
                 pawn_max_health_key = serializer.resolve_field_key("m_iMaxHealth");
                 pawn_team_key = serializer.resolve_field_key("m_iTeamNum");
                 pawn_life_state_key = serializer.resolve_field_key("m_lifeState");
+                pawn_camera_angles_key = serializer.resolve_field_key("m_angClientCamera");
+                pawn_eye_angles_key = serializer.resolve_field_key("m_angEyeAngles");
+                pawn_camera_height_key = serializer.resolve_field_key(
+                    "m_pCameraServices.m_flOldPlayerViewOffsetZ",
+                );
                 pawn_current_souls_key =
                     serializer.resolve_field_key("m_nCurrencies.m_nCurrencies");
                 pawn_spent_souls_key =
@@ -1180,6 +1201,16 @@ fn inspect_replay_file(
                 let team_num = pawn
                     .and_then(|player_pawn| optional_i64(player_pawn, pawn_team_key))
                     .or_else(|| optional_i64(controller, controller_team_key));
+                let camera_angles = pawn
+                    .and_then(|player_pawn| optional_qangle(player_pawn, pawn_camera_angles_key))
+                    .or_else(|| {
+                        pawn.and_then(|player_pawn| optional_qangle(player_pawn, pawn_eye_angles_key))
+                    });
+                // This old view-offset field is only used when it looks like a plausible
+                // eye-height value. Otherwise the viewer uses its labelled fallback.
+                let camera_height = pawn
+                    .and_then(|player_pawn| optional_f32(player_pawn, pawn_camera_height_key))
+                    .filter(|height| (24.0..=160.0).contains(height));
 
                 players.push(PlayerSample {
                     slot,
@@ -1190,6 +1221,10 @@ fn inspect_replay_file(
                     x: position.map(|xyz| xyz.0),
                     y: position.map(|xyz| xyz.1),
                     z: position.map(|xyz| xyz.2),
+                    camera_pitch: camera_angles.map(|angles| angles[0]),
+                    camera_yaw: camera_angles.map(|angles| angles[1]),
+                    camera_roll: camera_angles.map(|angles| angles[2]),
+                    camera_height,
                     health: pawn.and_then(|p| optional_i64(p, pawn_health_key)),
                     max_health: pawn.and_then(|p| optional_i64(p, pawn_max_health_key)),
                     life_state: pawn.and_then(|p| optional_i64(p, pawn_life_state_key)),
