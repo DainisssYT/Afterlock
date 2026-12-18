@@ -342,8 +342,13 @@ async function waitForMapObjectSampleBatches(
     throw new Error("The replay inspector returned an invalid map-sample batch count.");
   }
 
-  const allBatchesReceived = (): boolean =>
-    mapObjectSampleBatches.size >= expectedBatchCount;
+  const allBatchesReceived = (): boolean => {
+    if (mapObjectSampleBatches.size !== expectedBatchCount) return false;
+    for (let index = 0; index < expectedBatchCount; index += 1) {
+      if (!mapObjectSampleBatches.has(index)) return false;
+    }
+    return true;
+  };
 
   if (!allBatchesReceived()) {
     await new Promise<void>((resolve, reject) => {
