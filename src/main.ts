@@ -9,7 +9,8 @@ import infoIcon from "../assets/icons/tabler/info-circle.svg?url";
 import routeIcon from "../assets/icons/tabler/route.svg?url";
 import { fitImageContain, projectWorldPosition, worldToMapFraction } from "./map-geometry.js";
 import { buildMapEndpointUrl, getTrustedMapImageUrl, isCurrentMapLoad } from "./map-assets.js";
-import { advanceReplayTime, findSnapshotIndexAtOrBefore, interpolateMapObjects, interpolatePlayerPositions } from "./replay-playback.js";
+import { abilityEventsVisibleAtTime, advanceReplayTime, estimateElevationBaseline, filterPlausibleDeathEvents, findSnapshotIndexAtOrBefore, getCampTimersAtTime, interpolateMapObjects, interpolatePlayerPositions, projectilesVisibleAtTime, scaleForElevation, visibleStaticMapMarkers } from "./replay-playback.js";
+import { interpolatePlayerPerspective, projectPerspectivePoint } from "./player-perspective.js";
 
 interface CountRow {
   name: string;
@@ -35,14 +36,21 @@ interface EventFieldRow {
 
 interface PlayerSample {
   slot: number;
+  entity_index: number | null;
+  controller_entity_index: number | null;
   team_num: number | null;
   hero_id: number | null;
   x: number | null;
   y: number | null;
   z: number | null;
+  camera_pitch: number | null;
+  camera_yaw: number | null;
+  camera_roll: number | null;
+  camera_height: number | null;
   health: number | null;
   max_health: number | null;
   life_state: number | null;
+  is_stale: boolean;
   current_souls: number | null;
   spent_souls: number | null;
   carrying_urn: boolean;
@@ -59,6 +67,7 @@ interface MapObjectSample {
   entity_serial: number;
   kind: string;
   team_num: number | null;
+  is_stale: boolean;
   x: number;
   y: number;
   z: number;
@@ -66,10 +75,91 @@ interface MapObjectSample {
   max_health: number | null;
 }
 
+interface NeutralCampTimerSample {
+  x: number;
+  y: number;
+  z: number;
+  is_mid_boss: boolean;
+  next_spawn_game_time: number | null;
+}
+
 interface MapObjectSnapshot {
   tick: number;
   time_seconds: number;
+  game_time_seconds: number | null;
+  mid_boss_next_spawn_game_time: number | null;
   objects: MapObjectSample[];
+  camp_timers: NeutralCampTimerSample[];
+}
+
+interface PlayerSnapshotBatch {
+  inspection_id: number;
+  chunk_index: number;
+  snapshots: PlayerSnapshot[];
+}
+
+interface MapObjectSnapshotBatch {
+  inspection_id: number;
+  chunk_index: number;
+  snapshots: MapObjectSnapshot[];
+}
+
+interface DestroyedMapProp {
+  tick: number;
+  time_seconds: number;
+  entity_index: number;
+  entity_serial: number;
+  class_name: string;
+  subclass_id: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+interface PlayerDeathMapEvent {
+  tick: number;
+  time_seconds: number;
+  x: number;
+  y: number;
+  z: number | null;
+}
+
+interface PlayerMapHitTarget {
+  slot: number;
+  x: number;
+  y: number;
+}
+
+interface ProjectileMapEvent {
+  tick: number;
+  time_seconds: number;
+  kind: "fire" | "impact";
+  start_x: number;
+  start_y: number;
+  start_z: number;
+  end_x: number;
+  end_y: number;
+  end_z: number;
+  shooter_entity_index: number | null;
+  shot_id: number | null;
+  bullet_count: number | null;
+  damage: number | null;
+  travel_time_seconds: number;
+  fired_from_gun: boolean;
+  ability_as_bullet: boolean;
+  is_estimated_path: boolean;
+}
+
+interface AbilityMapEvent {
+  tick: number;
+  time_seconds: number;
+  event_kind: "used" | "notify";
+  actor_entity_index: number | null;
+  player_entity_index: number | null;
+  victim_entity_index: number | null;
+  ability_id: number | null;
+  ability_name: string | null;
+  status_impact: number | null;
 }
 
 interface StaticMapEntity {
@@ -104,6 +194,7 @@ interface StaticMapMarker {
   y: number;
   z: number;
   team: number | null;
+  label?: string;
 }
 
 interface StaticNeutralCamp {
@@ -131,9 +222,17 @@ interface ReplayPreflightReport {
   event_kinds: CountRow[];
   entity_fields: EntityFieldRow[];
   event_fields: EventFieldRow[];
-  player_snapshots: PlayerSnapshot[];
-  map_object_snapshots: MapObjectSnapshot[];
+  inspection_id: number;
+  player_snapshot_count: number;
+  player_batch_count: number;
+  map_object_snapshot_count: number;
+  map_object_batch_count: number;
+  destroyed_map_props: DestroyedMapProp[];
   urn_tracking_available: boolean;
+  camp_timer_data_available: boolean;
+  player_deaths: PlayerDeathMapEvent[];
+  projectile_events: ProjectileMapEvent[];
+  ability_events: AbilityMapEvent[];
   map_object_sample_interval_ticks: number;
   tick_interval_seconds: number;
   field_sample_interval: number;
@@ -173,6 +272,15 @@ const appVersionLabel = byId<HTMLSpanElement>("app-version");
 const statusLine = byId<HTMLSpanElement>("status-line");
 const matchContext = byId<HTMLSpanElement>("match-context");
 const dropTarget = byId<HTMLElement>("drop-target");
+const playerFollowPanel = byId<HTMLElement>("player-follow-panel");
+const playerFollowHeader = byId<HTMLElement>("player-follow-header");
+const playerFollowName = byId<HTMLSpanElement>("player-follow-name");
+const playerFollowCanvas = byId<HTMLCanvasElement>("player-follow-canvas");
+const playerFollowSceneMessage = byId<HTMLDivElement>("player-follow-scene-message");
+const playerFollowStatus = byId<HTMLSpanElement>("player-follow-status");
+const playerFollowExpandButton = byId<HTMLButtonElement>("player-follow-expand");
+const playerFollowMinimizeButton = byId<HTMLButtonElement>("player-follow-minimize");
+const playerFollowCloseButton = byId<HTMLButtonElement>("player-follow-close");
 const dropState = byId<HTMLDivElement>("drop-state");
 const analysisState = byId<HTMLDivElement>("analysis-state");
 const analysisProgress = byId<HTMLParagraphElement>("analysis-progress");
@@ -233,6 +341,25 @@ const PLAYER_COLOURS = [
 let isBusy = false;
 let currentPlayerSnapshots: PlayerSnapshot[] = [];
 let currentMapObjectSnapshots: MapObjectSnapshot[] = [];
+let currentDestroyedMapProps: DestroyedMapProp[] = [];
+let currentDeathEvents: PlayerDeathMapEvent[] = [];
+let currentProjectileEvents: ProjectileMapEvent[] = [];
+let currentAbilityEvents: AbilityMapEvent[] = [];
+let selectedPlayerSlot: number | null = null;
+let currentMapPlayerHitTargets: PlayerMapHitTarget[] = [];
+let playerFollowPanelDragPointer: number | null = null;
+let playerFollowPanelDragOffset = { x: 0, y: 0 };
+let playerFollowRestorePosition: { left: number; top: number } | null = null;
+let lastSeenMapObjectMarkers = 0;
+let campTimerDataAvailable = false;
+let replayElevationBaselineZ: number | null = null;
+let nextInspectionId = 0;
+let activeInspectionId = 0;
+let playerSampleBatches = new Map<number, PlayerSnapshot[]>();
+let mapObjectSampleBatches = new Map<number, MapObjectSnapshot[]>();
+let replaySampleChunkWaiter: (() => void) | null = null;
+let replaySamplesListenersReady: Promise<void> = Promise.resolve();
+let replaySamplesListenerError: string | null = null;
 let currentStaticMapMarkers: StaticMapMarker[] = [];
 let currentStaticObjectiveMarkers: Array<{ kind: string; x: number; y: number; team: number | null }> = [];
 let staticMapEntityDataAvailable = false;
@@ -241,13 +368,23 @@ let mapLayerVisibility = {
   props: true,
   troopers: true,
   objectives: true,
+  camps: true,
+  pickups: true,
   urn: true,
   sinners: true,
   interactables: true,
+  deaths: true,
+  gunfire: true,
+  abilities: true,
+};
+let mapArtLayerVisibility = {
+  tunnels: false,
+  ratTunnels: false,
 };
 let currentSnapshotIndex = 0;
 let mapTeamOrder: number[] = [];
 let currentReplayMapName = "";
+let currentReplayBuildNumber = "";
 let deadlockMapRadius = 0;
 let deadlockMapAssetVersion: number | null = null;
 let deadlockMapAssetsReady = false;
@@ -285,6 +422,7 @@ function showToast(message: string): void {
 
 function showBusy(fileName: string): void {
   stopPlayback();
+  closePlayerFollowPanel(false);
   isBusy = true;
   mapLoadGeneration += 1;
   deadlockMapAssetsPromise = null;
@@ -306,6 +444,7 @@ function showBusy(fileName: string): void {
 function showError(message: string): void {
   isBusy = false;
   stopPlayback();
+  closePlayerFollowPanel(false);
   mapLoadGeneration += 1;
   deadlockMapAssetsPromise = null;
   currentReplayMapName = "";
@@ -318,6 +457,84 @@ function showError(message: string): void {
   matchContext.textContent = "REPLAY NOT LOADED";
   setStatus(message);
   showToast(message);
+}
+
+async function waitForReplaySampleBatches(
+  inspectionId: number,
+  expectedPlayerBatchCount: number,
+  expectedMapObjectBatchCount: number,
+  expectedPlayerSnapshotCount: number,
+  expectedMapObjectSnapshotCount: number,
+): Promise<void> {
+  const validCount = (value: number): boolean =>
+    Number.isSafeInteger(value) && value >= 0;
+  if (![expectedPlayerBatchCount, expectedMapObjectBatchCount,
+    expectedPlayerSnapshotCount, expectedMapObjectSnapshotCount].every(validCount)) {
+    throw new Error("The replay inspector returned invalid sample batch counts.");
+  }
+
+  const hasEveryBatch = <T>(batches: Map<number, T[]>, expectedCount: number): boolean => {
+    if (batches.size !== expectedCount) return false;
+    for (let index = 0; index < expectedCount; index += 1) {
+      if (!batches.has(index)) return false;
+    }
+    return true;
+  };
+
+  const allBatchesReceived = (): boolean =>
+    hasEveryBatch(playerSampleBatches, expectedPlayerBatchCount) &&
+    hasEveryBatch(mapObjectSampleBatches, expectedMapObjectBatchCount);
+
+  if (!allBatchesReceived()) {
+    await new Promise<void>((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        replaySampleChunkWaiter = null;
+        reject(new Error(
+          "Timed out receiving replay samples. The report was not loaded with incomplete timeline data.",
+        ));
+      }, 60_000);
+
+      const checkReceivedBatches = (): void => {
+        if (inspectionId !== activeInspectionId) {
+          window.clearTimeout(timeout);
+          replaySampleChunkWaiter = null;
+          reject(new Error("Replay inspection was superseded before its samples were received."));
+          return;
+        }
+        if (allBatchesReceived()) {
+          window.clearTimeout(timeout);
+          replaySampleChunkWaiter = null;
+          resolve();
+        }
+      };
+
+      replaySampleChunkWaiter = checkReceivedBatches;
+      checkReceivedBatches();
+    });
+  }
+
+  if (inspectionId !== activeInspectionId) {
+    throw new Error("Replay inspection was superseded before its samples were received.");
+  }
+  if (!allBatchesReceived()) {
+    throw new Error("The replay inspector returned an incomplete set of sample batches.");
+  }
+
+  currentPlayerSnapshots = [...playerSampleBatches.entries()]
+    .sort(([left], [right]) => left - right)
+    .flatMap(([, snapshots]) => snapshots);
+  currentMapObjectSnapshots = [...mapObjectSampleBatches.entries()]
+    .sort(([left], [right]) => left - right)
+    .flatMap(([, snapshots]) => snapshots);
+  playerSampleBatches.clear();
+  mapObjectSampleBatches.clear();
+
+  if (currentPlayerSnapshots.length !== expectedPlayerSnapshotCount ||
+      currentMapObjectSnapshots.length !== expectedMapObjectSnapshotCount) {
+    currentPlayerSnapshots = [];
+    currentMapObjectSnapshots = [];
+    throw new Error("The replay inspector's sample counts did not match the streamed timeline data.");
+  }
 }
 
 function addTableRows(
@@ -423,7 +640,7 @@ function formatSampleValue(value: number | null, digits = 0): string {
   return value.toLocaleString(undefined, { maximumFractionDigits: digits });
 }
 
-function hasWorldPosition(player: PlayerSample): boolean {
+function hasWorldPosition(player: { x: number | null; y: number | null }): boolean {
   return player.x !== null && player.y !== null &&
     Number.isFinite(player.x) && Number.isFinite(player.y);
 }
@@ -451,8 +668,14 @@ function renderPlayerMapLegend(): void {
 
   const slots = [...firstSeenBySlot.keys()].sort((a, b) => a - b);
   for (const slot of slots) {
-    const entry = document.createElement("span");
+    const entry = document.createElement("button");
+    entry.type = "button";
     entry.className = "player-map-legend-entry";
+    entry.dataset.playerSlot = String(slot);
+    entry.setAttribute("aria-label", "Follow player " + (slot + 1));
+    entry.setAttribute("aria-pressed", String(selectedPlayerSlot === slot));
+    entry.title = "Follow player " + (slot + 1);
+    entry.addEventListener("click", () => openPlayerFollowPanel(slot));
 
     const swatch = document.createElement("i");
     swatch.className = "player-map-legend-swatch";
@@ -489,6 +712,11 @@ function renderPlayerMapLegend(): void {
     { symbol: "S", label: "Shrine · Team A", colour: "#55C0D5" },
     { symbol: "S", label: "Shrine · Team B", colour: "#E87569" },
     { symbol: "U", label: "Urn / carrier", colour: "#ffda65" },
+    { symbol: "S / M / L", label: "Neutral camp tier", colour: "#e7b95b" },
+    { symbol: "+", label: "Healing snack / spawn", colour: "#83c98d" },
+    { symbol: "R", label: "Rejuvenator", colour: "#83c98d" },
+    { symbol: "$", label: "Soul Bag", colour: "#83c98d" },
+    { symbol: "✕", label: "Player death", colour: "#e87569" },
     { symbol: "SS", label: "Sinner's Sacrifice", colour: "#b28be8" },
   ];
   for (const item of objectLegend) {
@@ -543,7 +771,7 @@ function collectStaticMapMarkers(
     ["golden_statues", "golden_statue"],
     ["soul_urn_pads", "urn_pad"],
     ["soul_urn_spawns", "urn_spawn"],
-    ["healing_snacks", "healing_snack"],
+    ["healing_snacks", "healing_snack_spawn"],
     ["shops", "shop"],
     ["base_sentries", "base_sentry"],
     ["bells", "bell"],
@@ -576,27 +804,37 @@ function collectStaticMapMarkers(
     const position = camp?.position;
     if (!Array.isArray(position) || position.length < 2 ||
         !Number.isFinite(position[0]) || !Number.isFinite(position[1])) continue;
+    const campKind = camp.kind?.toLowerCase() ?? "unknown";
     markers.push({
-      kind: camp.kind?.toLowerCase() === "casino" ? "sinners_sacrifice" : "neutral_camp",
+      kind: campKind === "casino" ? "sinners_sacrifice" : "neutral_camp",
       x: position[0],
       y: position[1],
       z: Number.isFinite(position[2]) ? position[2] : 0,
       team: null,
+      label: campKind === "casino" ? "SS"
+        : campKind === "small" ? "S"
+        : campKind === "medium" ? "M"
+        : campKind === "large" ? "L"
+        : campKind === "super" ? "X"
+        : "C",
     });
   }
   return markers;
 }
 
 function isMapLayerEnabled(kind: string): boolean {
-  if (["wooden_crate", "metal_crate", "crate", "golden_statue", "breakable", "healing_snack", "soul_bag", "rejuvenator"].includes(kind)) {
+  if (["wooden_crate", "metal_crate", "crate", "golden_statue", "breakable"].includes(kind)) {
     return mapLayerVisibility.props;
   }
-  if (kind === "trooper" || kind === "neutral" || kind === "neutral_camp") return mapLayerVisibility.troopers;
+  if (kind === "trooper" || kind === "neutral") return mapLayerVisibility.troopers;
+  if (kind === "neutral_camp") return mapLayerVisibility.camps;
   if (["guardian", "walker", "base_guardian", "shrine", "patron", "mid_boss"].includes(kind)) {
     return mapLayerVisibility.objectives;
   }
+  if (["healing_snack", "soul_bag", "rejuvenator"].includes(kind)) return mapLayerVisibility.pickups;
   if (["urn", "urn_pad", "urn_spawn"].includes(kind)) return mapLayerVisibility.urn;
   if (kind === "sinners_sacrifice") return mapLayerVisibility.sinners;
+  if (kind === "death") return mapLayerVisibility.deaths;
   return mapLayerVisibility.interactables;
 }
 
@@ -616,14 +854,28 @@ function drawMapSymbol(
   y: number,
   kind: string,
   colour: string,
+  scale = 1,
+  labelOverride?: string,
 ): void {
   context.save();
   context.translate(x, y);
+  context.scale(scale, scale);
   context.fillStyle = colour;
   context.strokeStyle = "#101820";
   context.lineWidth = 1.4;
 
-  if (kind === "wooden_crate" || kind === "metal_crate" || kind === "crate" || kind === "breakable") {
+  if (kind === "death") {
+    context.beginPath();
+    context.arc(0, 0, 8, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
+    context.strokeStyle = "#fff4f4";
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(-3.5, -3.5); context.lineTo(3.5, 3.5);
+    context.moveTo(3.5, -3.5); context.lineTo(-3.5, 3.5);
+    context.stroke();
+  } else if (kind === "wooden_crate" || kind === "metal_crate" || kind === "crate" || kind === "breakable") {
     const size = kind === "metal_crate" ? 5.2 : 4.7;
     context.fillRect(-size, -size, size * 2, size * 2);
     context.strokeRect(-size, -size, size * 2, size * 2);
@@ -653,11 +905,11 @@ function drawMapSymbol(
       crate: "BOX",
       neutral_camp: "C",
       urn_pad: "UP", urn_spawn: "U", rejuvenator: "R", healing_snack: "+",
-      soul_bag: "$", shop: "SH", base_sentry: "BS", bell: "B",
+      healing_snack_spawn: "+", soul_bag: "$", shop: "SH", base_sentry: "BS", bell: "B",
       bounce_pad: "↗", bridge_buff: "BB", climb_rope: "CR",
       cosmic_veil: "CV", steam_vent: "V", teleporter: "T", unstable_rift: "R",
     };
-    const label = labels[kind] ?? "?";
+    const label = labelOverride ?? labels[kind] ?? "?";
     const radius = label.length > 1 ? 9 : 7.5;
     context.beginPath();
     context.arc(0, 0, radius, 0, Math.PI * 2);
@@ -672,6 +924,81 @@ function drawMapSymbol(
   context.restore();
 }
 
+function drawMapHealthBar(
+  context: CanvasRenderingContext2D,
+  centreX: number,
+  topY: number,
+  health: number | null,
+  maxHealth: number | null,
+  width = 18,
+  showExactValue = false,
+): void {
+  if (health === null || maxHealth === null || !Number.isFinite(health) ||
+      !Number.isFinite(maxHealth) || maxHealth <= 0) return;
+  const ratio = Math.max(0, Math.min(1, health / maxHealth));
+  const colour = ratio > 0.55 ? "#76d58b" : ratio > 0.25 ? "#e4c66a" : "#eb7b72";
+  context.save();
+  context.fillStyle = "rgba(5, 10, 15, 0.92)";
+  context.fillRect(centreX - width / 2 - 1, topY - 1, width + 2, 4);
+  context.fillStyle = "#34424e";
+  context.fillRect(centreX - width / 2, topY, width, 2);
+  context.fillStyle = colour;
+  context.fillRect(centreX - width / 2, topY, width * ratio, 2);
+  if (showExactValue) {
+    context.font = "600 7px Inter, sans-serif";
+    context.textAlign = "left";
+    context.textBaseline = "middle";
+    context.fillStyle = "#f4f6f8";
+    context.fillText(
+      Math.round(health).toLocaleString() + "/" + Math.round(maxHealth).toLocaleString(),
+      centreX + width / 2 + 3,
+      topY + 1,
+    );
+  }
+  context.restore();
+}
+
+function formatCampCountdown(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds)) return "—";
+  if (seconds <= 0.5) return "READY";
+  const whole = Math.ceil(seconds);
+  return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0");
+}
+
+function drawCampTimerBadges(
+  context: CanvasRenderingContext2D,
+  project: (x: number, y: number) => { x: number; y: number } | null,
+  timeSeconds: number,
+): number {
+  const midBossPosition = currentStaticObjectiveMarkers.find(marker => marker.kind === "mid_boss") ?? null;
+  const timers = getCampTimersAtTime(currentMapObjectSnapshots, timeSeconds, midBossPosition);
+  let drawn = 0;
+  for (const timer of timers) {
+    if (timer.is_mid_boss ? !mapLayerVisibility.objectives : !mapLayerVisibility.camps) continue;
+    const point = project(timer.x, timer.y);
+    if (!point) continue;
+    const title = timer.is_mid_boss ? "MID BOSS" : "CAMP";
+    const text = title + " " + formatCampCountdown(timer.seconds_until_spawn);
+    context.save();
+    context.font = "700 8px Inter, sans-serif";
+    const width = Math.ceil(context.measureText(text).width) + 10;
+    const left = point.x + 10;
+    const top = point.y - 7;
+    context.fillStyle = "rgba(9, 15, 22, 0.9)";
+    context.fillRect(left, top, width, 14);
+    context.strokeStyle = timer.is_mid_boss ? "#b28be8" : "#e7b95b";
+    context.lineWidth = 1;
+    context.strokeRect(left, top, width, 14);
+    context.fillStyle = "#f4f6f8";
+    context.textAlign = "left";
+    context.textBaseline = "middle";
+    context.fillText(text, left + 5, top + 7);
+    context.restore();
+    drawn += 1;
+  }
+  return drawn;
+}
+
 function drawMapObjects(
   context: CanvasRenderingContext2D,
   project: (x: number, y: number) => { x: number; y: number } | null,
@@ -679,8 +1006,21 @@ function drawMapObjects(
   viewport: { x: number; y: number; width: number; height: number },
 ): number {
   let drawn = 0;
-  for (const marker of currentStaticMapMarkers) {
+  lastSeenMapObjectMarkers = 0;
+  const dynamic = getMapObjectsAtTime(timeSeconds);
+  const visibleStaticMarkers = visibleStaticMapMarkers(
+    currentStaticMapMarkers,
+    currentDestroyedMapProps,
+    timeSeconds,
+  );
+  for (const marker of visibleStaticMarkers) {
     if (!isMapLayerEnabled(marker.kind)) continue;
+    // The static camp location remains as a fallback; while the live machine is
+    // present, use its replay position instead of drawing two overlapping icons.
+    if (marker.kind === "sinners_sacrifice" && dynamic.some(object =>
+      object.kind === "sinners_sacrifice" &&
+      Math.hypot(object.x - marker.x, object.y - marker.y) <= 512,
+    )) continue;
     const point = project(marker.x, marker.y);
     if (!point) continue;
     const colour = marker.kind === "wooden_crate" || marker.kind === "crate" ? "#ad835b"
@@ -689,7 +1029,15 @@ function drawMapObjects(
       : marker.kind.startsWith("urn_") ? "#f3c65a"
       : marker.kind === "sinners_sacrifice" ? "#b28be8"
       : getMapTeamColour(marker.team);
-    drawMapSymbol(context, point.x, point.y, marker.kind, colour);
+    drawMapSymbol(
+      context,
+      point.x,
+      point.y,
+      marker.kind,
+      colour,
+      scaleForElevation(marker.z, replayElevationBaselineZ),
+      marker.label,
+    );
     drawn += 1;
   }
 
@@ -706,7 +1054,6 @@ function drawMapObjects(
     drawn += 1;
   }
 
-  const dynamic = getMapObjectsAtTime(timeSeconds);
   for (const object of dynamic) {
     if (!isMapLayerEnabled(object.kind)) continue;
     const point = project(object.x, object.y);
@@ -727,10 +1074,169 @@ function drawMapObjects(
       colour = "#b28be8";
     } else if (object.kind === "trooper") {
       colour = getMapTeamColour(object.team_num);
+    } else if (object.kind === "healing_snack") {
+      colour = "#83c98d";
     }
-    drawMapSymbol(context, point.x, point.y, object.kind, colour);
+    const scale = scaleForElevation(object.z, replayElevationBaselineZ);
+    context.save();
+    context.globalAlpha = object.is_stale ? 0.38 : 1;
+    if (object.is_stale) lastSeenMapObjectMarkers += 1;
+    drawMapSymbol(context, point.x, point.y, object.kind, colour, scale);
+    const showObjectiveHealth = ["guardian", "walker", "base_guardian", "shrine", "patron", "mid_boss", "sinners_sacrifice"].includes(object.kind);
+    drawMapHealthBar(
+      context, point.x, point.y + 10 * scale,
+      object.health, object.max_health, 17 * scale, showObjectiveHealth,
+    );
+    context.restore();
     drawn += 1;
   }
+
+  if (mapLayerVisibility.deaths) {
+    for (const event of currentDeathEvents) {
+      if (event.time_seconds > timeSeconds) break;
+      const point = project(event.x, event.y);
+      if (!point) continue;
+      drawMapSymbol(context, point.x, point.y, "death", "#e87569");
+      drawn += 1;
+    }
+  }
+
+  if (mapLayerVisibility.gunfire || mapLayerVisibility.abilities) {
+    const sampledPlayers = interpolatePlayerPositions(currentPlayerSnapshots, timeSeconds)
+      .filter(hasWorldPosition);
+    const playerByEntity = new Map<number, PlayerSample>();
+    for (const player of sampledPlayers) {
+      if (player.entity_index !== null) playerByEntity.set(player.entity_index, player);
+      if (player.controller_entity_index !== null) playerByEntity.set(player.controller_entity_index, player);
+    }
+
+    if (mapLayerVisibility.gunfire || mapLayerVisibility.abilities) {
+      const projectCombatPoint = (x: number, y: number): { x: number; y: number } => {
+        const normalized = worldToMapFraction(x, y, deadlockMapRadius);
+        return {
+          x: viewport.x + Math.max(0, Math.min(1, normalized.left)) * viewport.width,
+          y: viewport.y + Math.max(0, Math.min(1, normalized.top)) * viewport.height,
+        };
+      };
+      for (const event of projectilesVisibleAtTime(currentProjectileEvents, timeSeconds)) {
+        if (event.ability_as_bullet ? !mapLayerVisibility.abilities : !mapLayerVisibility.gunfire) continue;
+        const shooter = event.shooter_entity_index === null
+          ? undefined
+          : playerByEntity.get(event.shooter_entity_index);
+        if (!shooter) continue;
+        const colour = PLAYER_COLOURS[shooter.slot % PLAYER_COLOURS.length];
+        const from = projectCombatPoint(event.start_x, event.start_y);
+        const endX = event.start_x + (event.end_x - event.start_x) * event.progress;
+        const endY = event.start_y + (event.end_y - event.start_y) * event.progress;
+        const to = projectCombatPoint(endX, endY);
+        if (!from || !to) continue;
+
+        context.save();
+        context.globalAlpha = event.alpha * (event.is_estimated_path ? 0.72 : 1);
+        context.strokeStyle = colour;
+        context.fillStyle = colour;
+        context.lineWidth = event.kind === "impact" ? 2.4 : 1.8;
+        context.lineCap = "round";
+        context.shadowColor = colour;
+        context.shadowBlur = event.kind === "impact" ? 8 : 5;
+        if (event.is_estimated_path) context.setLineDash([3, 3]);
+        context.beginPath();
+        context.moveTo(from.x, from.y);
+        context.lineTo(to.x, to.y);
+        context.stroke();
+        context.setLineDash([]);
+        context.shadowBlur = 0;
+
+        if (event.kind === "impact") {
+          context.beginPath();
+          context.arc(to.x, to.y, 3.5 + (1 - event.alpha) * 5, 0, Math.PI * 2);
+          context.stroke();
+          if (event.damage !== null && event.damage > 0) {
+            context.font = "800 9px Inter, sans-serif";
+            context.textAlign = "left";
+            context.textBaseline = "bottom";
+            context.fillText("-" + event.damage.toLocaleString(), to.x + 5, to.y - 4);
+          }
+        } else {
+          context.beginPath();
+          context.arc(to.x, to.y, 2.6, 0, Math.PI * 2);
+          context.fill();
+        }
+        context.restore();
+        drawn += 1;
+      }
+    }
+
+    if (mapLayerVisibility.abilities) {
+      for (const event of abilityEventsVisibleAtTime(currentAbilityEvents, timeSeconds)) {
+        const actor = event.actor_entity_index === null
+          ? undefined
+          : playerByEntity.get(event.actor_entity_index);
+        const player = actor ?? (event.player_entity_index === null
+          ? undefined
+          : playerByEntity.get(event.player_entity_index));
+        const victim = event.victim_entity_index === null
+          ? undefined
+          : playerByEntity.get(event.victim_entity_index);
+        const relevantPlayer = player ?? victim;
+        if (!relevantPlayer) continue;
+
+        const anchor = player ?? victim;
+        if (!anchor || !hasWorldPosition(anchor)) continue;
+        const anchorPoint = project(anchor.x as number, anchor.y as number);
+        if (!anchorPoint) continue;
+        const colour = PLAYER_COLOURS[relevantPlayer.slot % PLAYER_COLOURS.length];
+
+        context.save();
+        context.globalAlpha = event.alpha;
+        if (player && victim && hasWorldPosition(victim)) {
+          const victimPoint = project(victim.x as number, victim.y as number);
+          if (victimPoint) {
+            context.strokeStyle = colour;
+            context.lineWidth = 1.5;
+            context.setLineDash([2, 3]);
+            context.beginPath();
+            context.moveTo(anchorPoint.x, anchorPoint.y);
+            context.lineTo(victimPoint.x, victimPoint.y);
+            context.stroke();
+            context.setLineDash([]);
+          }
+        }
+
+        context.strokeStyle = colour;
+        context.fillStyle = "rgba(10, 15, 23, 0.9)";
+        context.lineWidth = 1.8;
+        context.shadowColor = colour;
+        context.shadowBlur = 8;
+        context.beginPath();
+        context.arc(anchorPoint.x, anchorPoint.y, 9 + (1 - event.alpha) * 5, 0, Math.PI * 2);
+        context.fill();
+        context.stroke();
+        context.shadowBlur = 0;
+
+        const rawLabel = event.event_kind === "used"
+          ? (event.ability_name?.trim() || (event.ability_id === null ? "ABILITY" : "ABILITY #" + event.ability_id))
+          : (event.ability_id === null ? "ABILITY HIT" : "HIT #" + event.ability_id);
+        const label = rawLabel.length > 22 ? rawLabel.slice(0, 20) + "…" : rawLabel;
+        context.font = "800 8px Inter, sans-serif";
+        const labelWidth = Math.ceil(context.measureText(label).width) + 10;
+        const labelX = anchorPoint.x + 12;
+        const labelY = anchorPoint.y - 17;
+        context.fillStyle = "rgba(10, 15, 23, 0.94)";
+        context.fillRect(labelX, labelY, labelWidth, 13);
+        context.strokeStyle = colour;
+        context.strokeRect(labelX, labelY, labelWidth, 13);
+        context.fillStyle = "#f4f6f8";
+        context.textAlign = "left";
+        context.textBaseline = "middle";
+        context.fillText(label, labelX + 5, labelY + 6.5);
+        context.restore();
+        drawn += 1;
+      }
+    }
+  }
+
+  drawn += drawCampTimerBadges(context, project, timeSeconds);
   return drawn;
 }
 
@@ -740,9 +1246,25 @@ function describeLoadedMapAssets(versionLabel: string): string {
     ? currentStaticMapMarkers.length.toLocaleString() + " static interactable/camp locations"
     : "static interactable positions unavailable in this asset build";
   const urnStatus = urnTrackingAvailable ? "Urn carrier tracking available" : "Urn carrier tracking unavailable (Boon data catalog missing)";
+  const mapVersionStatus = "Replay header build " + (currentReplayBuildNumber || "unknown") +
+    " is shown separately; it is not assumed to equal the map API's client-version number. Latest available map assets are used, so some placements may differ.";
+  const campStatus = campTimerDataAvailable
+    ? "Neutral-camp and Mid-Boss timer vectors were found in this replay."
+    : "Neutral-camp spawn timer vectors were not available in this replay.";
+  const deathStatus = currentDeathEvents.length.toLocaleString() +
+    " player-death map events passed the nearby-player coordinate sanity filter.";
+  const combatStatus = currentProjectileEvents.length.toLocaleString() +
+    " recorded projectile fire/impact events and " +
+    currentAbilityEvents.length.toLocaleString() +
+    " important ability-use/contact notifications. Shot paths without a recorded target are dashed estimates.";
+  const elevationStatus = replayElevationBaselineZ === null
+    ? "No reliable elevation baseline; player marker sizes remain uniform."
+    : "Marker size gives a bounded relative-height cue only; it does not classify floors.";
   return "Deadlock game-file map assets v" + versionLabel +
-    " via Deadlock API. Player X/Y uses the game's world-to-minimap transform; the replay build is shown separately. " +
-    objectiveStatus + "; " + interactableStatus + ". " + urnStatus + ".";
+    " via Deadlock API. Player X/Y uses the game's world-to-minimap transform. " +
+    mapVersionStatus + " " + objectiveStatus + "; " + interactableStatus + ". " +
+    urnStatus + " " + campStatus + " " + deathStatus + " " + combatStatus + " " + elevationStatus +
+    " Click a player marker or player legend entry to follow them. Faded markers mean the replay entity was last seen outside the potentially visible set.";
 }
 
 async function fetchJson<T>(url: string): Promise<T> {
@@ -762,6 +1284,19 @@ function loadMapImage(image: HTMLImageElement, url: string | null): Promise<void
     image.onload = () => resolve();
     image.onerror = () => reject(new Error("A Deadlock map image layer could not be loaded."));
     image.src = url;
+  });
+}
+
+function syncMapArtLayerVisibility(): void {
+  const hasTunnels = Boolean(playerMapTunnelsImage.getAttribute("src"));
+  const hasRatTunnels = Boolean(playerMapRatTunnelsImage.getAttribute("src"));
+  playerMapTunnelsImage.hidden = !hasTunnels || !mapArtLayerVisibility.tunnels;
+  playerMapRatTunnelsImage.hidden = !hasRatTunnels || !mapArtLayerVisibility.ratTunnels;
+  document.querySelectorAll<HTMLInputElement>("[data-map-art-layer]").forEach((input) => {
+    const key = input.dataset.mapArtLayer as keyof typeof mapArtLayerVisibility | undefined;
+    if (!key || !(key in mapArtLayerVisibility)) return;
+    input.disabled = key === "tunnels" ? !hasTunnels : !hasRatTunnels;
+    input.checked = !input.disabled && mapArtLayerVisibility[key];
   });
 }
 
@@ -804,7 +1339,8 @@ async function loadDeadlockMapAssets(): Promise<void> {
     playerMapArt.hidden = false;
     playerMapCanvas.hidden = false;
     mapLoadMessage.hidden = true;
-    mapPreviewBadge.textContent = "TOP-DOWN GAME MAP";
+    syncMapArtLayerVisibility();
+    mapPreviewBadge.textContent = "LATEST MAP ASSETS";
     const versionLabel = deadlockMapAssetVersion === null ? "latest" : String(deadlockMapAssetVersion);
     mapSourceText.textContent = describeLoadedMapAssets(versionLabel);
     renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
@@ -828,7 +1364,7 @@ async function loadDeadlockMapAssets(): Promise<void> {
         clientVersion = valid.length > 0 ? valid[valid.length - 1] : null;
       }
     } catch {
-      // The map endpoint defaults to its latest available version.
+      // The map endpoint defaults to latest; the UI labels this as an unverified version.
     }
 
     const mapUrl = buildMapEndpointUrl(DEADLOCK_ASSET_API, clientVersion);
@@ -874,10 +1410,11 @@ async function loadDeadlockMapAssets(): Promise<void> {
     deadlockMapRadius = radius;
     deadlockMapAssetVersion = clientVersion;
     deadlockMapAssetsReady = true;
+    syncMapArtLayerVisibility();
     playerMapArt.hidden = false;
     playerMapCanvas.hidden = false;
     mapLoadMessage.hidden = true;
-    mapPreviewBadge.textContent = "TOP-DOWN GAME MAP";
+    mapPreviewBadge.textContent = "LATEST MAP ASSETS";
     const versionLabel = clientVersion === null ? "latest" : String(clientVersion);
     mapSourceText.textContent = describeLoadedMapAssets(versionLabel);
     renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
@@ -994,6 +1531,531 @@ function updatePlayerTrailCache(
   return playerTrailCanvas;
 }
 
+
+function drawPerspectiveTextureTriangle(
+  context: CanvasRenderingContext2D,
+  image: HTMLImageElement,
+  source: Array<{ x: number; y: number }>,
+  destination: Array<{ x: number; y: number }>,
+): void {
+  const [s0, s1, s2] = source;
+  const [d0, d1, d2] = destination;
+  const denominator =
+    (s0.x - s2.x) * (s1.y - s2.y) -
+    (s1.x - s2.x) * (s0.y - s2.y);
+  if (!Number.isFinite(denominator) || Math.abs(denominator) < 0.0001) return;
+
+  const a = (
+    (d0.x - d2.x) * (s1.y - s2.y) -
+    (d1.x - d2.x) * (s0.y - s2.y)
+  ) / denominator;
+  const c = (
+    (s0.x - s2.x) * (d1.x - d2.x) -
+    (s1.x - s2.x) * (d0.x - d2.x)
+  ) / denominator;
+  const e = d2.x - a * s2.x - c * s2.y;
+  const b = (
+    (d0.y - d2.y) * (s1.y - s2.y) -
+    (d1.y - d2.y) * (s0.y - s2.y)
+  ) / denominator;
+  const d = (
+    (s0.x - s2.x) * (d1.y - d2.y) -
+    (s1.x - s2.x) * (d0.y - d2.y)
+  ) / denominator;
+  const f = d2.y - b * s2.x - d * s2.y;
+  if (![a, b, c, d, e, f].every(Number.isFinite)) return;
+
+  context.save();
+  context.beginPath();
+  context.moveTo(d0.x, d0.y);
+  context.lineTo(d1.x, d1.y);
+  context.lineTo(d2.x, d2.y);
+  context.closePath();
+  context.clip();
+  context.transform(a, b, c, d, e, f);
+  context.drawImage(image, 0, 0);
+  context.restore();
+}
+
+function drawPerspectiveGround(
+  context: CanvasRenderingContext2D,
+  camera: { x: number; y: number; z: number; camera_pitch: number; camera_yaw: number; camera_height?: number },
+  viewport: { width: number; height: number },
+): void {
+  const image = playerMapBaseImage;
+  if (!deadlockMapAssetsReady || image.naturalWidth <= 0 ||
+      image.naturalHeight <= 0 || deadlockMapRadius <= 0) return;
+
+  const yaw = camera.camera_yaw * Math.PI / 180;
+  const forwardX = Math.cos(yaw);
+  const forwardY = Math.sin(yaw);
+  const rightX = -Math.sin(yaw);
+  const rightY = Math.cos(yaw);
+  const groundZ = camera.z - (typeof camera.camera_height === "number" && Number.isFinite(camera.camera_height) ? camera.camera_height : 64);
+  const expanded = playerFollowPanel.classList.contains("is-expanded");
+  const rows = expanded ? 18 : 12;
+  const columns = expanded ? 14 : 10;
+  const nearDistance = 70;
+  const farDistance = Math.min(deadlockMapRadius * 1.65, 16_000);
+  const halfWidth = Math.min(deadlockMapRadius * 1.15, 8_000);
+
+  type GroundCorner = {
+    source: { x: number; y: number };
+    screen: { x: number; y: number };
+  };
+
+  const cornerAt = (distance: number, side: number): GroundCorner | null => {
+    const worldX = camera.x + forwardX * distance + rightX * side;
+    const worldY = camera.y + forwardY * distance + rightY * side;
+    const normalized = worldToMapFraction(worldX, worldY, deadlockMapRadius);
+    if (normalized.left < 0 || normalized.left > 1 ||
+        normalized.top < 0 || normalized.top > 1) return null;
+    const screen = projectPerspectivePoint(
+      camera,
+      { x: worldX, y: worldY, z: groundZ },
+      viewport,
+    );
+    if (!screen) return null;
+    return {
+      source: {
+        x: normalized.left * image.naturalWidth,
+        y: normalized.top * image.naturalHeight,
+      },
+      screen: { x: screen.x, y: screen.y },
+    };
+  };
+
+  for (let row = 0; row < rows; row += 1) {
+    const progress0 = row / rows;
+    const progress1 = (row + 1) / rows;
+    const distance0 = nearDistance + (farDistance - nearDistance) * progress0;
+    const distance1 = nearDistance + (farDistance - nearDistance) * progress1;
+
+    for (let column = 0; column < columns; column += 1) {
+      const side0 = -halfWidth + (2 * halfWidth * column) / columns;
+      const side1 = -halfWidth + (2 * halfWidth * (column + 1)) / columns;
+      const corners = [
+        cornerAt(distance0, side0),
+        cornerAt(distance0, side1),
+        cornerAt(distance1, side1),
+        cornerAt(distance1, side0),
+      ];
+      if (corners.some((corner) => corner === null)) continue;
+      const [nearLeft, nearRight, farRight, farLeft] = corners as GroundCorner[];
+      drawPerspectiveTextureTriangle(
+        context,
+        image,
+        [nearLeft.source, nearRight.source, farRight.source],
+        [nearLeft.screen, nearRight.screen, farRight.screen],
+      );
+      drawPerspectiveTextureTriangle(
+        context,
+        image,
+        [nearLeft.source, farRight.source, farLeft.source],
+        [nearLeft.screen, farRight.screen, farLeft.screen],
+      );
+    }
+  }
+
+  const shade = context.createLinearGradient(0, viewport.height * 0.34, 0, viewport.height);
+  shade.addColorStop(0, "rgba(4, 9, 15, 0.06)");
+  shade.addColorStop(1, "rgba(4, 9, 15, 0.48)");
+  context.fillStyle = shade;
+  context.fillRect(0, 0, viewport.width, viewport.height);
+}
+
+function getPerspectiveFallbackYaw(slot: number, timeSeconds: number): number {
+  const index = findSnapshotIndexAtOrBefore(currentPlayerSnapshots, timeSeconds);
+  if (index < 0) return 0;
+  let current: PlayerSample | undefined;
+  for (let cursor = index; cursor >= 0 && !current; cursor -= 1) {
+    current = currentPlayerSnapshots[cursor]?.players.find((player) =>
+      player.slot === slot && hasWorldPosition(player),
+    );
+  }
+  if (!current) return 0;
+
+  for (let cursor = index - 1; cursor >= Math.max(0, index - 20); cursor -= 1) {
+    const previous = currentPlayerSnapshots[cursor]?.players.find((player) =>
+      player.slot === slot && hasWorldPosition(player),
+    );
+    if (!previous) continue;
+    const dx = (current.x as number) - (previous.x as number);
+    const dy = (current.y as number) - (previous.y as number);
+    if (Math.hypot(dx, dy) >= 24) {
+      return Math.atan2(dy, dx) * 180 / Math.PI;
+    }
+  }
+  return 0;
+}
+
+function perspectiveMarkerColour(kind: string, team: number | null): string {
+  if (kind === "wooden_crate" || kind === "crate" || kind === "breakable") return "#b68a60";
+  if (kind === "metal_crate") return "#aebac4";
+  if (kind === "golden_statue") return "#f0c64c";
+  if (kind === "urn" || kind.startsWith("urn_")) return "#ffda65";
+  if (kind === "healing_snack") return "#83c98d";
+  if (kind === "sinners_sacrifice") return "#b28be8";
+  if (kind === "neutral" || kind === "neutral_camp" || kind === "mid_boss") return "#e7b95b";
+  return getMapTeamColour(team);
+}
+
+function perspectiveMarkerHeight(kind: string): number {
+  if (kind === "player") return 76;
+  if (kind === "guardian" || kind === "walker" || kind === "base_guardian" ||
+      kind === "shrine" || kind === "patron" || kind === "mid_boss" ||
+      kind === "sinners_sacrifice") return 105;
+  if (kind === "trooper" || kind === "neutral") return 42;
+  if (kind === "golden_statue") return 52;
+  if (kind === "wooden_crate" || kind === "metal_crate" || kind === "crate" ||
+      kind === "breakable") return 38;
+  return 32;
+}
+
+function drawPerspectiveActor(
+  context: CanvasRenderingContext2D,
+  camera: { x: number; y: number; z: number; camera_pitch: number; camera_yaw: number },
+  viewport: { width: number; height: number },
+  actor: {
+    kind: string;
+    label: string;
+    x: number;
+    y: number;
+    z: number;
+    colour: string;
+    stale?: boolean;
+    health?: number | null;
+    maxHealth?: number | null;
+  },
+): number {
+  const base = projectPerspectivePoint(camera, { x: actor.x, y: actor.y, z: actor.z }, viewport);
+  const top = projectPerspectivePoint(
+    camera,
+    { x: actor.x, y: actor.y, z: actor.z + perspectiveMarkerHeight(actor.kind) },
+    viewport,
+  );
+  if (!base || !top || base.depth > 18_000 ||
+      base.x < -70 || base.x > viewport.width + 70 ||
+      base.y < -100 || base.y > viewport.height + 70) return base?.depth ?? 0;
+
+  const stemHeight = Math.max(3, base.y - top.y);
+  const size = Math.max(2.5, Math.min(15, stemHeight * 0.28));
+  context.save();
+  context.globalAlpha = actor.stale ? 0.36 : 1;
+  context.strokeStyle = actor.colour;
+  context.fillStyle = actor.colour;
+  context.lineWidth = Math.max(1, Math.min(2.5, size * 0.18));
+  context.shadowColor = actor.colour;
+  context.shadowBlur = Math.min(9, size * 0.55);
+
+  context.beginPath();
+  context.ellipse(base.x, base.y, size * 0.85, Math.max(1.5, size * 0.3), 0, 0, Math.PI * 2);
+  context.stroke();
+
+  context.beginPath();
+  context.moveTo(base.x, base.y);
+  context.lineTo(top.x, top.y);
+  context.stroke();
+  context.shadowBlur = 0;
+
+  if (actor.kind === "player" || actor.kind === "trooper" || actor.kind === "neutral") {
+    context.beginPath();
+    context.arc(top.x, top.y, size * 0.62, 0, Math.PI * 2);
+    context.fill();
+    context.strokeStyle = "#111923";
+    context.stroke();
+  } else if (actor.kind === "wooden_crate" || actor.kind === "metal_crate" ||
+      actor.kind === "crate" || actor.kind === "breakable") {
+    context.fillRect(top.x - size, top.y - size * 0.7, size * 2, size * 1.4);
+    context.strokeRect(top.x - size, top.y - size * 0.7, size * 2, size * 1.4);
+  } else {
+    context.beginPath();
+    context.arc(top.x, top.y, size * 0.9, 0, Math.PI * 2);
+    context.fill();
+    context.strokeStyle = "#111923";
+    context.stroke();
+  }
+
+  if (base.depth < 9_000 && actor.label) {
+    const label = actor.label.length > 14 ? actor.label.slice(0, 12) + "…" : actor.label;
+    context.font = "700 8px Inter, sans-serif";
+    context.textAlign = "center";
+    context.textBaseline = "bottom";
+    context.fillStyle = "rgba(5, 10, 15, 0.82)";
+    const labelWidth = Math.ceil(context.measureText(label).width) + 6;
+    context.fillRect(top.x - labelWidth / 2, top.y - size - 13, labelWidth, 11);
+    context.fillStyle = "#f4f7fa";
+    context.fillText(label, top.x, top.y - size - 4);
+  }
+
+  if (actor.health !== null && actor.health !== undefined &&
+      actor.maxHealth !== null && actor.maxHealth !== undefined &&
+      Number.isFinite(actor.health) && Number.isFinite(actor.maxHealth) &&
+      actor.maxHealth > 0 && base.depth < 5_000) {
+    const width = Math.max(12, Math.min(30, size * 2.8));
+    const ratio = Math.max(0, Math.min(1, actor.health / actor.maxHealth));
+    context.fillStyle = "rgba(4, 8, 12, 0.88)";
+    context.fillRect(top.x - width / 2, top.y + size + 2, width, 3);
+    context.fillStyle = ratio > 0.55 ? "#76d58b" : ratio > 0.25 ? "#e4c66a" : "#eb7b72";
+    context.fillRect(top.x - width / 2, top.y + size + 2, width * ratio, 3);
+  }
+
+  context.restore();
+  return base.depth;
+}
+
+function renderPlayerPerspective(timeSeconds: number): void {
+  if (playerFollowPanel.hidden || selectedPlayerSlot === null ||
+      playerFollowPanel.classList.contains("is-minimized")) return;
+
+  const rect = playerFollowCanvas.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  const pixelWidth = Math.round(rect.width * pixelRatio);
+  const pixelHeight = Math.round(rect.height * pixelRatio);
+  if (playerFollowCanvas.width !== pixelWidth || playerFollowCanvas.height !== pixelHeight) {
+    playerFollowCanvas.width = pixelWidth;
+    playerFollowCanvas.height = pixelHeight;
+  }
+
+  const context = playerFollowCanvas.getContext("2d");
+  if (!context) return;
+  context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  context.clearRect(0, 0, rect.width, rect.height);
+
+  const background = context.createLinearGradient(0, 0, 0, rect.height);
+  background.addColorStop(0, "#111d2a");
+  background.addColorStop(0.52, "#1a2732");
+  background.addColorStop(1, "#090f16");
+  context.fillStyle = background;
+  context.fillRect(0, 0, rect.width, rect.height);
+
+  const sample = interpolatePlayerPerspective(
+    currentPlayerSnapshots,
+    timeSeconds,
+    selectedPlayerSlot,
+  );
+  if (!sample || !hasWorldPosition(sample)) {
+    playerFollowName.textContent = "Player " + (selectedPlayerSlot + 1);
+    playerFollowStatus.textContent = "No player position at this replay time";
+    playerFollowSceneMessage.hidden = false;
+    playerFollowSceneMessage.textContent = "This player has no recorded position at the current timestamp.";
+    return;
+  }
+
+  const hasRecordedCamera = Number.isFinite(sample.camera_yaw) &&
+    Number.isFinite(sample.camera_pitch);
+  const cameraHeight = Number.isFinite(sample.camera_height)
+    ? Math.max(24, Math.min(160, sample.camera_height as number))
+    : 64;
+  const camera = {
+    x: sample.x as number,
+    y: sample.y as number,
+    z: (Number.isFinite(sample.z) ? sample.z as number : 0) + cameraHeight,
+    camera_yaw: Number.isFinite(sample.camera_yaw)
+      ? sample.camera_yaw as number
+      : getPerspectiveFallbackYaw(selectedPlayerSlot, timeSeconds),
+    camera_pitch: Number.isFinite(sample.camera_pitch)
+      ? sample.camera_pitch as number
+      : 55,
+    camera_height: cameraHeight,
+  };
+  const viewport = { width: rect.width, height: rect.height };
+
+  drawPerspectiveGround(context, camera, viewport);
+
+  const actors: Array<{
+    kind: string;
+    label: string;
+    x: number;
+    y: number;
+    z: number;
+    colour: string;
+    stale?: boolean;
+    health?: number | null;
+    maxHealth?: number | null;
+  }> = [];
+
+  const players = interpolatePlayerPositions(currentPlayerSnapshots, timeSeconds);
+  for (const player of players) {
+    if (player.slot === selectedPlayerSlot || !hasWorldPosition(player)) continue;
+    actors.push({
+      kind: "player",
+      label: "P" + (player.slot + 1),
+      x: player.x as number,
+      y: player.y as number,
+      z: Number.isFinite(player.z) ? player.z as number : sample.z ?? 0,
+      colour: PLAYER_COLOURS[player.slot % PLAYER_COLOURS.length],
+      stale: player.is_stale,
+      health: player.health,
+      maxHealth: player.max_health,
+    });
+  }
+
+  for (const object of getMapObjectsAtTime(timeSeconds)) {
+    if (!isMapLayerEnabled(object.kind)) continue;
+    actors.push({
+      kind: object.kind,
+      label: object.kind === "trooper" ? "TROOPER"
+        : object.kind === "neutral" ? "NEUTRAL"
+        : object.kind === "guardian" ? "GUARDIAN"
+        : object.kind === "walker" ? "WALKER"
+        : object.kind === "mid_boss" ? "MID BOSS"
+        : object.kind === "urn" ? "URN"
+        : object.kind.replaceAll("_", " ").toUpperCase(),
+      x: object.x,
+      y: object.y,
+      z: object.z,
+      colour: perspectiveMarkerColour(object.kind, object.team_num),
+      stale: object.is_stale,
+      health: object.health,
+      maxHealth: object.max_health,
+    });
+  }
+
+  const staticMarkers = visibleStaticMapMarkers(
+    currentStaticMapMarkers,
+    currentDestroyedMapProps,
+    timeSeconds,
+  );
+  for (const marker of staticMarkers) {
+    if (!isMapLayerEnabled(marker.kind)) continue;
+    actors.push({
+      kind: marker.kind,
+      label: marker.label ?? marker.kind.replaceAll("_", " ").toUpperCase(),
+      x: marker.x,
+      y: marker.y,
+      z: marker.z,
+      colour: perspectiveMarkerColour(marker.kind, marker.team),
+    });
+  }
+
+  for (const objective of currentStaticObjectiveMarkers) {
+    if (!mapLayerVisibility.objectives) continue;
+    actors.push({
+      kind: objective.kind,
+      label: objective.kind.replaceAll("_", " ").toUpperCase(),
+      x: objective.x * deadlockMapRadius * 2 - deadlockMapRadius,
+      y: deadlockMapRadius - objective.y * deadlockMapRadius * 2,
+      z: Number.isFinite(sample.z) ? sample.z as number : 0,
+      colour: getMapTeamColour(objective.team),
+    });
+  }
+
+  const projectedActors = actors
+    .map((actor) => ({
+      actor,
+      base: projectPerspectivePoint(
+        camera,
+        { x: actor.x, y: actor.y, z: actor.z },
+        viewport,
+      ),
+    }))
+    .filter((entry) => entry.base !== null)
+    .sort((left, right) => (right.base?.depth ?? 0) - (left.base?.depth ?? 0));
+  for (const entry of projectedActors) {
+    drawPerspectiveActor(context, camera, viewport, entry.actor);
+  }
+
+  const selectedEntityIds = new Set<number>();
+  if (sample.entity_index !== null) selectedEntityIds.add(sample.entity_index);
+  if (sample.controller_entity_index !== null) selectedEntityIds.add(sample.controller_entity_index);
+  for (const event of projectilesVisibleAtTime(currentProjectileEvents, timeSeconds)) {
+    if (event.shooter_entity_index === null ||
+        !selectedEntityIds.has(event.shooter_entity_index)) continue;
+    const start = projectPerspectivePoint(
+      camera,
+      { x: event.start_x, y: event.start_y, z: event.start_z },
+      viewport,
+    );
+    const end = projectPerspectivePoint(
+      camera,
+      {
+        x: event.start_x + (event.end_x - event.start_x) * event.progress,
+        y: event.start_y + (event.end_y - event.start_y) * event.progress,
+        z: event.start_z + (event.end_z - event.start_z) * event.progress,
+      },
+      viewport,
+    );
+    if (!start || !end) continue;
+    context.save();
+    context.strokeStyle = event.ability_as_bullet ? "#c39af2" : "#ffe18a";
+    context.lineWidth = event.kind === "impact" ? 2.4 : 1.6;
+    context.shadowColor = context.strokeStyle;
+    context.shadowBlur = 7;
+    context.globalAlpha = event.alpha * (event.is_estimated_path ? 0.72 : 1);
+    if (event.is_estimated_path) context.setLineDash([4, 3]);
+    context.beginPath();
+    context.moveTo(start.x, start.y);
+    context.lineTo(end.x, end.y);
+    context.stroke();
+    context.restore();
+  }
+
+  for (const event of abilityEventsVisibleAtTime(currentAbilityEvents, timeSeconds)) {
+    const belongsToSelected = (event.actor_entity_index !== null &&
+      selectedEntityIds.has(event.actor_entity_index)) ||
+      (event.player_entity_index !== null &&
+        selectedEntityIds.has(event.player_entity_index));
+    if (!belongsToSelected) continue;
+    const point = projectPerspectivePoint(
+      camera,
+      { x: sample.x as number, y: sample.y as number, z: (sample.z ?? 0) + 25 },
+      viewport,
+    );
+    if (!point) continue;
+    context.save();
+    context.strokeStyle = "#c39af2";
+    context.lineWidth = 2;
+    context.globalAlpha = event.alpha;
+    context.beginPath();
+    context.arc(point.x, point.y, 13 + (1 - event.alpha) * 10, 0, Math.PI * 2);
+    context.stroke();
+    context.restore();
+  }
+
+  // A small centre reticle makes the reconstructed view read as a player camera.
+  const reticleX = viewport.width / 2;
+  const reticleY = viewport.height * 0.52;
+  context.save();
+  context.strokeStyle = "rgba(242, 247, 250, 0.9)";
+  context.fillStyle = "rgba(8, 14, 20, 0.5)";
+  context.lineWidth = 1.2;
+  context.beginPath();
+  context.arc(reticleX, reticleY, 5, 0, Math.PI * 2);
+  context.stroke();
+  context.beginPath();
+  context.moveTo(reticleX - 10, reticleY);
+  context.lineTo(reticleX - 6, reticleY);
+  context.moveTo(reticleX + 6, reticleY);
+  context.lineTo(reticleX + 10, reticleY);
+  context.moveTo(reticleX, reticleY - 10);
+  context.lineTo(reticleX, reticleY - 6);
+  context.moveTo(reticleX, reticleY + 6);
+  context.lineTo(reticleX, reticleY + 10);
+  context.stroke();
+  context.restore();
+
+  const selectedLabel = "PLAYER " + (selectedPlayerSlot + 1) +
+    " · HERO " + (sample.hero_id ?? "UNKNOWN");
+  playerFollowName.textContent = selectedLabel;
+  const healthReadout = Number.isFinite(sample.health) && Number.isFinite(sample.max_health)
+    ? " · HP " + formatSampleValue(sample.health) + "/" + formatSampleValue(sample.max_health)
+    : "";
+  playerFollowStatus.textContent = (hasRecordedCamera
+    ? "Recorded hero camera · "
+    : "Estimated facing direction · ") + formatReplayClock(timeSeconds) + healthReadout;
+  if (sample.is_stale) {
+    playerFollowStatus.textContent += " · LAST SEEN";
+  }
+  playerFollowSceneMessage.hidden = false;
+  playerFollowSceneMessage.textContent =
+    (hasRecordedCamera
+      ? "Recorded camera orientation"
+      : "Camera angle missing; orientation estimated from movement") +
+    " · Reconstructed from the minimap texture and replay entities; full game geometry and hero models are not in the replay sample.";
+}
+
 function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[index]?.time_seconds ?? 0): void {
   if (!deadlockMapAssetsReady || playerMapCanvas.hidden) return;
   const rect = playerMapCanvas.getBoundingClientRect();
@@ -1012,6 +2074,7 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
   context.clearRect(0, 0, rect.width, rect.height);
   const viewport = updateMapArtLayout(rect.width, rect.height);
   if (!viewport) return;
+  currentMapPlayerHitTargets = [];
   const snapshot = currentPlayerSnapshots[index];
   const displayedPlayers = interpolatePlayerPositions(currentPlayerSnapshots, timeSeconds);
 
@@ -1037,8 +2100,12 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
   if (trailCanvas) context.drawImage(trailCanvas, 0, 0, rect.width, rect.height);
 
   const visibleMapObjectCount = drawMapObjects(context, project, timeSeconds, viewport);
+  const lastSeenPlayers = visiblePlayers.filter((player) => player.is_stale).length;
   mapPositionCount.textContent = visiblePlayers.length + " / 12 players · " +
-    visibleMapObjectCount.toLocaleString() + " objects";
+    visibleMapObjectCount.toLocaleString() + " map markers" +
+    ((lastSeenPlayers + lastSeenMapObjectMarkers) > 0
+      ? " · " + (lastSeenPlayers + lastSeenMapObjectMarkers) + " last seen"
+      : "");
 
   const currentPlayers = snapshot
     ? displayedPlayers.filter((player) =>
@@ -1053,8 +2120,12 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
     if (!point) continue;
     const colour = PLAYER_COLOURS[player.slot % PLAYER_COLOURS.length];
     const shape = teamShape(player.team_num);
+    const elevationScale = scaleForElevation(player.z, replayElevationBaselineZ);
+    currentMapPlayerHitTargets.push({ slot: player.slot, x: point.x, y: point.y });
     context.save();
+    context.globalAlpha = player.is_stale ? 0.38 : 1;
     context.translate(point.x, point.y);
+    context.scale(elevationScale, elevationScale);
     if (player.carrying_urn) {
       context.save();
       context.strokeStyle = "#ffda65";
@@ -1092,6 +2163,32 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
     context.font = "700 11px Inter, sans-serif";
     context.textAlign = "left";
     context.fillText("P" + (player.slot + 1), 12, -9);
+    if (player.slot === selectedPlayerSlot) {
+      context.shadowColor = "#ffffff";
+      context.shadowBlur = 12;
+      context.strokeStyle = "#ffffff";
+      context.lineWidth = 2.5;
+      context.beginPath();
+      context.arc(0, 0, 15, 0, Math.PI * 2);
+      context.stroke();
+      context.shadowBlur = 0;
+      context.strokeStyle = "rgba(255,255,255,0.72)";
+      context.lineWidth = 1;
+      context.beginPath();
+      context.arc(0, 0, 19, 0, Math.PI * 2);
+      context.stroke();
+    }
+    context.restore();
+    context.save();
+    context.globalAlpha = player.is_stale ? 0.38 : 1;
+    drawMapHealthBar(
+      context,
+      point.x,
+      point.y + 13 * elevationScale,
+      player.health,
+      player.max_health,
+      20 * elevationScale,
+    );
     context.restore();
   }
 
@@ -1104,8 +2201,199 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
     context.fillText("No active player coordinates at this timestamp", viewport.x + 23, viewport.y + 37);
   }
   context.restore();
+  renderPlayerPerspective(timeSeconds);
 }
 
+
+
+function setPlayerFollowPanelPosition(left: number, top: number): void {
+  const panelWidth = playerFollowPanel.offsetWidth;
+  const panelHeight = playerFollowPanel.offsetHeight;
+  const maxLeft = Math.max(8, dropTarget.clientWidth - panelWidth - 8);
+  const maxTop = Math.max(8, dropTarget.clientHeight - panelHeight - 8);
+  playerFollowPanel.style.left = Math.max(8, Math.min(maxLeft, left)) + "px";
+  playerFollowPanel.style.top = Math.max(8, Math.min(maxTop, top)) + "px";
+  playerFollowPanel.style.right = "auto";
+}
+
+function updatePlayerFollowLegendSelection(): void {
+  playerMapLegend.querySelectorAll<HTMLButtonElement>("[data-player-slot]").forEach((entry) => {
+    entry.setAttribute(
+      "aria-pressed",
+      String(Number(entry.dataset.playerSlot) === selectedPlayerSlot),
+    );
+  });
+}
+
+function openPlayerFollowPanel(slot: number): void {
+  selectedPlayerSlot = slot;
+  updatePlayerFollowLegendSelection();
+  playerFollowRestorePosition = null;
+  playerFollowPanel.hidden = false;
+  playerFollowPanel.classList.remove("is-expanded", "is-minimized");
+  playerFollowPanel.style.left = "";
+  playerFollowPanel.style.top = "";
+  playerFollowPanel.style.right = "";
+  playerFollowExpandButton.textContent = "⤢";
+  playerFollowExpandButton.setAttribute("aria-label", "Expand player perspective panel");
+  playerFollowExpandButton.setAttribute("aria-pressed", "false");
+  playerFollowMinimizeButton.textContent = "−";
+  playerFollowMinimizeButton.setAttribute("aria-label", "Minimize player perspective panel");
+  playerFollowMinimizeButton.setAttribute("aria-pressed", "false");
+  renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
+}
+
+function closePlayerFollowPanel(redrawMap = true): void {
+  selectedPlayerSlot = null;
+  updatePlayerFollowLegendSelection();
+  playerFollowRestorePosition = null;
+  playerFollowPanel.hidden = true;
+  playerFollowPanel.classList.remove("is-expanded", "is-minimized");
+  playerFollowPanel.style.left = "";
+  playerFollowPanel.style.top = "";
+  playerFollowPanel.style.right = "";
+  playerFollowExpandButton.textContent = "⤢";
+  playerFollowExpandButton.setAttribute("aria-pressed", "false");
+  playerFollowMinimizeButton.textContent = "−";
+  playerFollowMinimizeButton.setAttribute("aria-pressed", "false");
+  if (redrawMap && !playerMapCanvas.hidden) {
+    renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
+  }
+}
+
+function togglePlayerFollowExpanded(): void {
+  if (playerFollowPanel.hidden) return;
+  playerFollowPanel.classList.remove("is-minimized");
+  playerFollowMinimizeButton.textContent = "−";
+  playerFollowMinimizeButton.setAttribute("aria-label", "Minimize player perspective panel");
+  playerFollowMinimizeButton.setAttribute("aria-pressed", "false");
+
+  const expanded = !playerFollowPanel.classList.contains("is-expanded");
+  if (expanded) {
+    playerFollowRestorePosition = {
+      left: playerFollowPanel.offsetLeft,
+      top: playerFollowPanel.offsetTop,
+    };
+  }
+  playerFollowPanel.classList.toggle("is-expanded", expanded);
+  playerFollowExpandButton.textContent = expanded ? "↙" : "⤢";
+  playerFollowExpandButton.setAttribute(
+    "aria-label",
+    expanded ? "Restore player perspective panel size" : "Expand player perspective panel",
+  );
+  playerFollowExpandButton.setAttribute("aria-pressed", String(expanded));
+
+  if (expanded) {
+    if (playerFollowRestorePosition) {
+      setPlayerFollowPanelPosition(
+        playerFollowRestorePosition.left,
+        playerFollowRestorePosition.top,
+      );
+    } else {
+      setPlayerFollowPanelPosition(
+        (dropTarget.clientWidth - playerFollowPanel.offsetWidth) / 2,
+        (dropTarget.clientHeight - playerFollowPanel.offsetHeight) / 2,
+      );
+    }
+  } else if (playerFollowRestorePosition) {
+    setPlayerFollowPanelPosition(
+      playerFollowRestorePosition.left,
+      playerFollowRestorePosition.top,
+    );
+    playerFollowRestorePosition = null;
+  } else {
+    playerFollowPanel.style.left = "";
+    playerFollowPanel.style.top = "";
+    playerFollowPanel.style.right = "";
+  }
+  renderPlayerPerspective(playbackElapsedSeconds);
+}
+
+function togglePlayerFollowMinimized(): void {
+  if (playerFollowPanel.hidden) return;
+  const minimized = !playerFollowPanel.classList.contains("is-minimized");
+  playerFollowPanel.classList.toggle("is-minimized", minimized);
+  playerFollowMinimizeButton.textContent = minimized ? "+" : "−";
+  playerFollowMinimizeButton.setAttribute(
+    "aria-label",
+    minimized ? "Restore player perspective panel" : "Minimize player perspective panel",
+  );
+  playerFollowMinimizeButton.setAttribute("aria-pressed", String(minimized));
+  if (!minimized) {
+    const currentLeft = playerFollowPanel.offsetLeft;
+    const currentTop = playerFollowPanel.offsetTop;
+    setPlayerFollowPanelPosition(currentLeft, currentTop);
+    renderPlayerPerspective(playbackElapsedSeconds);
+  }
+}
+
+function handlePlayerMapClick(event: MouseEvent): void {
+  const rect = playerMapCanvas.getBoundingClientRect();
+  const x = event.clientX - rect.left;
+  const y = event.clientY - rect.top;
+  let nearest: PlayerMapHitTarget | null = null;
+  let nearestDistance = 22;
+  for (const target of currentMapPlayerHitTargets) {
+    const distance = Math.hypot(target.x - x, target.y - y);
+    if (distance <= nearestDistance) {
+      nearest = target;
+      nearestDistance = distance;
+    }
+  }
+  if (nearest) openPlayerFollowPanel(nearest.slot);
+}
+
+function handlePlayerMapPointerMove(event: PointerEvent): void {
+  const rect = playerMapCanvas.getBoundingClientRect();
+  const x = event.clientX - rect.left;
+  const y = event.clientY - rect.top;
+  const hasPlayerUnderPointer = currentMapPlayerHitTargets.some((target) =>
+    Math.hypot(target.x - x, target.y - y) <= 22,
+  );
+  playerMapCanvas.style.cursor = hasPlayerUnderPointer ? "pointer" : "default";
+}
+
+function beginPlayerFollowPanelDrag(event: PointerEvent): void {
+  if (event.button !== 0 ||
+      (event.target instanceof HTMLElement && event.target.closest("button"))) return;
+  const panelRect = playerFollowPanel.getBoundingClientRect();
+  const shellRect = dropTarget.getBoundingClientRect();
+  playerFollowPanelDragPointer = event.pointerId;
+  playerFollowPanelDragOffset = {
+    x: event.clientX - panelRect.left,
+    y: event.clientY - panelRect.top,
+  };
+  playerFollowPanel.style.right = "auto";
+  setPlayerFollowPanelPosition(
+    panelRect.left - shellRect.left,
+    panelRect.top - shellRect.top,
+  );
+  playerFollowHeader.setPointerCapture(event.pointerId);
+  event.preventDefault();
+}
+
+function movePlayerFollowPanelDrag(event: PointerEvent): void {
+  if (playerFollowPanelDragPointer !== event.pointerId) return;
+  const shellRect = dropTarget.getBoundingClientRect();
+  setPlayerFollowPanelPosition(
+    event.clientX - shellRect.left - playerFollowPanelDragOffset.x,
+    event.clientY - shellRect.top - playerFollowPanelDragOffset.y,
+  );
+  if (playerFollowPanel.classList.contains("is-expanded")) {
+    playerFollowRestorePosition = {
+      left: playerFollowPanel.offsetLeft,
+      top: playerFollowPanel.offsetTop,
+    };
+  }
+}
+
+function endPlayerFollowPanelDrag(event: PointerEvent): void {
+  if (playerFollowPanelDragPointer !== event.pointerId) return;
+  playerFollowPanelDragPointer = null;
+  if (playerFollowHeader.hasPointerCapture(event.pointerId)) {
+    playerFollowHeader.releasePointerCapture(event.pointerId);
+  }
+}
 
 function updateReplayTimeline(currentTime: number): void {
   const total = currentPlayerSnapshots.length;
@@ -1222,7 +2510,7 @@ function renderPlayerSnapshot(index: number, keepPlaybackClock = false, renderMa
     byId<HTMLSpanElement>("player-snapshot-tick").textContent = "—";
     const row = document.createElement("tr");
     const cell = document.createElement("td");
-    cell.colSpan = 10;
+    cell.colSpan = 11;
     cell.className = "empty-cell";
     cell.textContent = "No player controller / pawn samples were found in this replay.";
     row.append(cell);
@@ -1241,11 +2529,12 @@ function renderPlayerSnapshot(index: number, keepPlaybackClock = false, renderMa
   for (const player of snapshot.players) {
     const row = document.createElement("tr");
     const values = [
-      "Player " + (player.slot + 1),
+      "Player " + (player.slot + 1) + (player.is_stale ? " (last seen)" : ""),
       formatSampleValue(player.team_num),
       formatSampleValue(player.hero_id),
       formatSampleValue(player.x, 1),
       formatSampleValue(player.y, 1),
+      formatSampleValue(player.z, 1),
       formatSampleValue(player.health),
       formatSampleValue(player.max_health),
       formatSampleValue(player.life_state),
@@ -1275,7 +2564,7 @@ function renderReport(report: ReplayPreflightReport): void {
   matchContext.textContent = "REPLAY SCAN COMPLETE";
   setStatus(
     "Scanned in " + (report.parse_duration_ms / 1000).toFixed(1) + "s. " +
-      report.player_snapshots.length.toLocaleString() + " player snapshots and " +
+      report.player_snapshot_count.toLocaleString() + " player snapshots and " +
       report.field_sample_count.toLocaleString() + " field samples collected.",
   );
 
@@ -1323,8 +2612,26 @@ function renderReport(report: ReplayPreflightReport): void {
     report.event_fields,
   );
 
-  currentPlayerSnapshots = report.player_snapshots;
-  currentMapObjectSnapshots = Array.isArray(report.map_object_snapshots) ? report.map_object_snapshots : [];
+  currentDestroyedMapProps = Array.isArray(report.destroyed_map_props)
+    ? report.destroyed_map_props.filter((event) =>
+        Number.isFinite(event.time_seconds) && Number.isFinite(event.x) && Number.isFinite(event.y),
+      )
+    : [];
+  currentDeathEvents = filterPlausibleDeathEvents(report.player_deaths ?? [], currentPlayerSnapshots)
+    .sort((a, b) => a.time_seconds - b.time_seconds);
+  currentProjectileEvents = (report.projectile_events ?? [])
+    .filter((event) => Number.isFinite(event.time_seconds) &&
+      [event.start_x, event.start_y, event.start_z, event.end_x, event.end_y, event.end_z]
+        .every(Number.isFinite) &&
+      (event.kind === "fire" || event.kind === "impact"))
+    .sort((a, b) => a.time_seconds - b.time_seconds);
+  currentAbilityEvents = (report.ability_events ?? [])
+    .filter((event) => Number.isFinite(event.time_seconds) &&
+      (event.event_kind === "used" || event.event_kind === "notify"))
+    .sort((a, b) => a.time_seconds - b.time_seconds);
+  campTimerDataAvailable = report.camp_timer_data_available === true;
+  replayElevationBaselineZ = estimateElevationBaseline(currentPlayerSnapshots);
+  currentReplayBuildNumber = report.build_number || "";
   urnTrackingAvailable = report.urn_tracking_available === true;
   invalidatePlayerTrailCache();
   replayTickIntervalSeconds = Number.isFinite(report.tick_interval_seconds) && report.tick_interval_seconds > 0
@@ -1372,7 +2679,8 @@ function renderReport(report: ReplayPreflightReport): void {
 
   byId<HTMLParagraphElement>("report-note").textContent =
     report.notes + " Entity fields are sampled every " + report.field_sample_interval +
-      " parser ticks. Player positions are sampled at approximately 30 Hz; map entities (including troopers) at approximately 10 Hz. " +
+      " parser ticks. Player positions are sampled at approximately 30 Hz; moving map entities and match-state objects at approximately 10 Hz. " +
+      "Marker-size elevation is relative only; tunnel visibility is manually toggleable because ground-height and floor thresholds are not validated. " +
       "This is a diagnostic inspector, not the final Stage 1 data record.";
   byId<HTMLSpanElement>("result-status").textContent = "SCAN COMPLETE";
 }
@@ -1392,10 +2700,52 @@ async function inspectReplay(path: string): Promise<void> {
 
   showBusy(fileName);
 
+  const inspectionId = ++nextInspectionId;
+  activeInspectionId = inspectionId;
+  playerSampleBatches.clear();
+  mapObjectSampleBatches.clear();
+  currentPlayerSnapshots = [];
+  currentMapObjectSnapshots = [];
+  currentDestroyedMapProps = [];
+  currentDeathEvents = [];
+  currentProjectileEvents = [];
+  currentAbilityEvents = [];
+  campTimerDataAvailable = false;
+  replayElevationBaselineZ = null;
+  currentReplayBuildNumber = "";
+
   try {
-    const report = await invoke<ReplayPreflightReport>("inspect_replay", { path });
+    await replaySamplesListenersReady;
+    if (replaySamplesListenerError) {
+      throw new Error(replaySamplesListenerError);
+    }
+    const report = await invoke<ReplayPreflightReport>("inspect_replay", { path, inspectionId });
+    if (report.inspection_id !== inspectionId) {
+      throw new Error("The replay inspector returned a mismatched inspection identifier.");
+    }
+    await waitForReplaySampleBatches(
+      inspectionId,
+      report.player_batch_count,
+      report.map_object_batch_count,
+      report.player_snapshot_count,
+      report.map_object_snapshot_count,
+    );
     renderReport(report);
   } catch (error) {
+    // Drop any partial event batches so a failed scan cannot retain a large timeline.
+    activeInspectionId = ++nextInspectionId;
+    playerSampleBatches.clear();
+    mapObjectSampleBatches.clear();
+    replaySampleChunkWaiter?.();
+    currentPlayerSnapshots = [];
+    currentMapObjectSnapshots = [];
+    currentDestroyedMapProps = [];
+    currentDeathEvents = [];
+    currentProjectileEvents = [];
+    currentAbilityEvents = [];
+    campTimerDataAvailable = false;
+    replayElevationBaselineZ = null;
+    currentReplayBuildNumber = "";
     const message = typeof error === "string" ? error : String(error);
     showError(message || "Replay inspection failed.");
   }
@@ -1405,14 +2755,28 @@ function clearReplay(): void {
   if (isBusy) return;
 
   stopPlayback();
+  closePlayerFollowPanel(false);
+  currentMapPlayerHitTargets = [];
   currentPlayerSnapshots = [];
   currentMapObjectSnapshots = [];
+  currentDestroyedMapProps = [];
+  currentDeathEvents = [];
+  currentProjectileEvents = [];
+  currentAbilityEvents = [];
+  campTimerDataAvailable = false;
+  replayElevationBaselineZ = null;
+  currentReplayBuildNumber = "";
+  playerSampleBatches.clear();
+  mapObjectSampleBatches.clear();
+  replaySampleChunkWaiter?.();
   currentSnapshotIndex = 0;
   invalidatePlayerTrailCache();
   mapLoadGeneration += 1;
   deadlockMapAssetsPromise = null;
   currentReplayMapName = "";
   mapTeamOrder = [];
+  deadlockMapAssetsReady = false;
+  deadlockMapAssetVersion = null;
   playerMapArt.hidden = true;
   playerMapCanvas.hidden = true;
   playerMapOverlay.hidden = true;
@@ -1452,6 +2816,33 @@ document.querySelectorAll<HTMLInputElement>("[data-map-layer]").forEach((input) 
     mapLayerVisibility[key] = input.checked;
     renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
   });
+});
+
+document.querySelectorAll<HTMLInputElement>("[data-map-art-layer]").forEach((input) => {
+  const key = input.dataset.mapArtLayer as keyof typeof mapArtLayerVisibility | undefined;
+  if (!key || !(key in mapArtLayerVisibility)) return;
+  input.checked = mapArtLayerVisibility[key];
+  input.addEventListener("change", () => {
+    mapArtLayerVisibility[key] = input.checked;
+    syncMapArtLayerVisibility();
+  });
+});
+
+playerMapCanvas.addEventListener("click", handlePlayerMapClick);
+playerMapCanvas.addEventListener("pointermove", handlePlayerMapPointerMove);
+playerMapCanvas.addEventListener("pointerleave", () => {
+  playerMapCanvas.style.cursor = "default";
+});
+
+playerFollowCloseButton.addEventListener("click", () => closePlayerFollowPanel());
+playerFollowExpandButton.addEventListener("click", togglePlayerFollowExpanded);
+playerFollowMinimizeButton.addEventListener("click", togglePlayerFollowMinimized);
+playerFollowHeader.addEventListener("pointerdown", beginPlayerFollowPanelDrag);
+playerFollowHeader.addEventListener("pointermove", movePlayerFollowPanelDrag);
+playerFollowHeader.addEventListener("pointerup", endPlayerFollowPanelDrag);
+playerFollowHeader.addEventListener("pointercancel", endPlayerFollowPanelDrag);
+playerFollowHeader.addEventListener("lostpointercapture", () => {
+  playerFollowPanelDragPointer = null;
 });
 
 playerSnapshotSlider.addEventListener("input", () => {
@@ -1494,6 +2885,9 @@ mapRetryButton.addEventListener("click", () => {
 
 window.addEventListener("resize", () => {
   if (!playerMapCanvas.hidden) renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
+  if (!playerFollowPanel.hidden && playerFollowPanel.style.left !== "") {
+    setPlayerFollowPanelPosition(playerFollowPanel.offsetLeft, playerFollowPanel.offsetTop);
+  }
 });
 
 byId<HTMLButtonElement>("how-to-load").addEventListener("click", () => {
@@ -1532,6 +2926,36 @@ if ("__TAURI_INTERNALS__" in window) {
     .catch(() => {
       setStatus("File drag-and-drop could not be initialised.");
     });
+
+  replaySamplesListenersReady = Promise.all([
+    listen<PlayerSnapshotBatch>("replay-player-samples", (event) => {
+      const batch = event.payload;
+      if (!isBusy || batch.inspection_id !== activeInspectionId ||
+          !Number.isSafeInteger(batch.chunk_index) || batch.chunk_index < 0 ||
+          !Array.isArray(batch.snapshots)) {
+        return;
+      }
+      if (!playerSampleBatches.has(batch.chunk_index)) {
+        playerSampleBatches.set(batch.chunk_index, batch.snapshots);
+        replaySampleChunkWaiter?.();
+      }
+    }),
+    listen<MapObjectSnapshotBatch>("replay-map-object-samples", (event) => {
+      const batch = event.payload;
+      if (!isBusy || batch.inspection_id !== activeInspectionId ||
+          !Number.isSafeInteger(batch.chunk_index) || batch.chunk_index < 0 ||
+          !Array.isArray(batch.snapshots)) {
+        return;
+      }
+      if (!mapObjectSampleBatches.has(batch.chunk_index)) {
+        mapObjectSampleBatches.set(batch.chunk_index, batch.snapshots);
+        replaySampleChunkWaiter?.();
+      }
+    }),
+  ]).then(() => undefined).catch((error: unknown) => {
+    replaySamplesListenerError = "Could not initialise replay sample streaming: " +
+      (error instanceof Error ? error.message : String(error));
+  });
 
   void listen<ReplayProgress>("replay-progress", (event) => {
     if (isBusy) {

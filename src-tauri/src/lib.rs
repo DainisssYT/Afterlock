@@ -1,6 +1,11 @@
 use boon::{FieldValue, Parser};
+use boon_proto::proto::{
+    CCitadelUserMessageImportantAbilityUsed, CCitadelUserMsgAbilityNotify,
+    CMsgBulletImpact, CMsgFireBullets, CMsgVector,
+};
+use prost::Message;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use tempfile::NamedTempFile;
@@ -110,28 +115,42 @@ struct EntityFieldRow {
 #[derive(Debug, Serialize)]
 struct EventFieldRow { event_name: String, field_names: Vec<String> }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Clone)]
 struct PlayerSample {
     // Anonymous 0-based controller slot. Names and Steam IDs are never read.
     slot: u8,
+    entity_index: Option<i32>,
+    controller_entity_index: Option<i32>,
     team_num: Option<i64>,
     hero_id: Option<i64>,
     x: Option<f32>,
     y: Option<f32>,
     z: Option<f32>,
+    camera_pitch: Option<f32>,
+    camera_yaw: Option<f32>,
+    camera_roll: Option<f32>,
+    camera_height: Option<f32>,
     health: Option<i64>,
     max_health: Option<i64>,
     life_state: Option<i64>,
+    is_stale: bool,
     current_souls: Option<i64>,
     spent_souls: Option<i64>,
     carrying_urn: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Clone)]
 struct PlayerSnapshot {
     tick: i32,
     time_seconds: f64,
     players: Vec<PlayerSample>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+struct PlayerSnapshotBatch {
+    inspection_id: u64,
+    chunk_index: u64,
+    snapshots: Vec<PlayerSnapshot>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -140,6 +159,7 @@ struct MapObjectSample {
     entity_serial: u32,
     kind: &'static str,
     team_num: Option<i64>,
+    is_stale: bool,
     x: f32,
     y: f32,
     z: f32,
@@ -147,11 +167,150 @@ struct MapObjectSample {
     max_health: Option<i64>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Clone)]
+struct NeutralCampTimerSample {
+    x: f32,
+    y: f32,
+    z: f32,
+    is_mid_boss: bool,
+    next_spawn_game_time: Option<f32>,
+}
+
+#[derive(Debug, Serialize, Clone)]
 struct MapObjectSnapshot {
     tick: i32,
     time_seconds: f64,
+    game_time_seconds: Option<f32>,
+    mid_boss_next_spawn_game_time: Option<f32>,
     objects: Vec<MapObjectSample>,
+    camp_timers: Vec<NeutralCampTimerSample>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+struct MapObjectSnapshotBatch {
+    inspection_id: u64,
+    chunk_index: u64,
+    snapshots: Vec<MapObjectSnapshot>,
+}
+
+const MAP_OBJECT_BATCH_SNAPSHOTS: usize = 100;
+const DESTROYABLE_MAP_PROP_CLASSES: [&str; 5] = [
+    "CItemCrate",
+    "CCitadel_BreakableProp",
+    "CBreakableProp",
+    "CBreakable",
+    "CCitadel_Nano_Predatory_Statue",
+];
+
+fn is_destroyable_map_prop_class(class_name: &str) -> bool {
+    DESTROYABLE_MAP_PROP_CLASSES.contains(&class_name)
+}
+
+#[derive(Debug, Clone)]
+struct BreakableState {
+    class_name: String,
+    subclass_id: u32,
+    x: f32,
+    y: f32,
+    z: f32,
+}
+
+#[derive(Debug, Serialize, Clone)]
+struct DestroyedMapProp {
+    tick: i32,
+    time_seconds: f64,
+    entity_index: i32,
+    entity_serial: u32,
+    class_name: String,
+    subclass_id: u32,
+    x: f32,
+    y: f32,
+    z: f32,
+}
+
+#[derive(Debug, Serialize, Clone)]
+struct PlayerDeathMapEvent {
+    tick: i32,
+    time_seconds: f64,
+    x: f32,
+    y: f32,
+    z: Option<f32>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+struct ProjectileMapEvent {
+    tick: i32,
+    time_seconds: f64,
+    // "fire" is a sampled shot path; "impact" is an observed hit/trace.
+    kind: &'static str,
+    start_x: f32,
+    start_y: f32,
+    start_z: f32,
+    end_x: f32,
+    end_y: f32,
+    end_z: f32,
+    shooter_entity_index: Option<i32>,
+    shot_id: Option<u32>,
+    bullet_count: Option<u32>,
+    damage: Option<u32>,
+    travel_time_seconds: f32,
+    fired_from_gun: bool,
+    ability_as_bullet: bool,
+    is_estimated_path: bool,
+}
+
+#[derive(Debug, Serialize, Clone)]
+struct AbilityMapEvent {
+    tick: i32,
+    time_seconds: f64,
+    // "used" records a game-authored ability-use notification;
+    // "notify" records an ability impact/contact notification.
+    event_kind: &'static str,
+    actor_entity_index: Option<i32>,
+    player_entity_index: Option<i32>,
+    victim_entity_index: Option<i32>,
+    ability_id: Option<u32>,
+    ability_name: Option<String>,
+    status_impact: Option<u32>,
+}
+
+fn finite_vector(vector: Option<&CMsgVector>) -> Option<[f32; 3]> {
+    let vector = vector?;
+    let position = [vector.x?, vector.y?, vector.z?];
+    position.iter().all(|value| value.is_finite()).then_some(position)
+}
+
+fn fire_bullet_endpoint(
+    message: &CMsgFireBullets,
+    origin: [f32; 3],
+) -> Option<([f32; 3], bool)> {
+    if let Some(target) = finite_vector(message.target_pos.as_ref()) {
+        let distance = ((target[0] - origin[0]).powi(2)
+            + (target[1] - origin[1]).powi(2)
+            + (target[2] - origin[2]).powi(2))
+            .sqrt();
+        if distance.is_finite() && distance > 1.0 {
+            return Some((target, false));
+        }
+    }
+
+    let angles = message.angles.as_ref().or(message.angles_original.as_ref())?;
+    let pitch = angles.x?.to_radians();
+    let yaw = angles.y?.to_radians();
+    let range = message.max_range
+        .filter(|value| value.is_finite() && *value > 1.0 && *value <= 30_000.0)?;
+    let direction = [
+        pitch.cos() * yaw.cos(),
+        pitch.cos() * yaw.sin(),
+        -pitch.sin(),
+    ];
+    let endpoint = [
+        origin[0] + direction[0] * range,
+        origin[1] + direction[1] * range,
+        origin[2] + direction[2] * range,
+    ];
+    endpoint.iter().all(|value| value.is_finite())
+        .then_some((endpoint, true))
 }
 
 #[derive(Debug, Default)]
@@ -175,9 +334,17 @@ struct ReplayPreflightReport {
     event_fields: Vec<EventFieldRow>,
     field_sample_interval: u64,
     field_sample_count: u64,
-    player_snapshots: Vec<PlayerSnapshot>,
-    map_object_snapshots: Vec<MapObjectSnapshot>,
+    inspection_id: u64,
+    player_snapshot_count: u64,
+    player_batch_count: u64,
+    map_object_snapshot_count: u64,
+    map_object_batch_count: u64,
+    destroyed_map_props: Vec<DestroyedMapProp>,
     urn_tracking_available: bool,
+    camp_timer_data_available: bool,
+    player_deaths: Vec<PlayerDeathMapEvent>,
+    projectile_events: Vec<ProjectileMapEvent>,
+    ability_events: Vec<AbilityMapEvent>,
     map_object_sample_interval_ticks: i32,
     parse_duration_ms: u64,
     notes: String,
@@ -212,6 +379,24 @@ fn sample_interval_ticks(tick_interval_seconds: f64) -> i32 {
 fn optional_i64(entity: &boon::Entity, key: Option<u64>) -> Option<i64> {
     key.filter(|resolved| entity.fields.contains_key(resolved))
         .map(|resolved| entity.get_i64(Some(resolved)))
+}
+
+fn optional_f32(entity: &boon::Entity, key: Option<u64>) -> Option<f32> {
+    key.filter(|resolved| entity.fields.contains_key(resolved))
+        .map(|resolved| entity.get_f32(Some(resolved)))
+}
+
+fn optional_qangle(entity: &boon::Entity, key: Option<u64>) -> Option<[f32; 3]> {
+    key.filter(|resolved| entity.fields.contains_key(resolved))
+        .and_then(|resolved| match entity.field_value(Some(resolved))? {
+            FieldValue::QAngle(values) => Some(*values),
+            _ => None,
+        })
+        .filter(|angles| angles.iter().all(|value| value.is_finite()))
+}
+
+fn has_confirmed_zero_health(health: Option<i64>, max_health: Option<i64>) -> bool {
+    matches!((health, max_health), (Some(current), Some(maximum)) if maximum > 0 && current <= 0)
 }
 
 fn has_fields(entity: &boon::Entity, keys: &[Option<u64>; 3]) -> bool {
@@ -283,6 +468,126 @@ fn map_object_kind(class_name: &str) -> Option<&'static str> {
     }
 }
 
+fn is_dynamic_map_object_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "trooper"
+            | "neutral"
+            | "guardian"
+            | "walker"
+            | "base_guardian"
+            | "shrine"
+            | "patron"
+            | "mid_boss"
+            | "urn"
+            | "breakable"
+            | "rejuvenator"
+            | "soul_bag"
+            | "healing_snack"
+            | "sinners_sacrifice"
+    )
+}
+
+fn read_indexed_or_flat_field_values(
+    entity: &boon::Entity,
+    serializer: &boon::Serializer,
+    path: &str,
+) -> Vec<FieldValue> {
+    let mut indexed = Vec::new();
+    for index in 0..64 {
+        let dotted = format!("{path}.{index}");
+        let bracketed = format!("{path}[{index}]");
+        let key = serializer
+            .resolve_field_key(&dotted)
+            .or_else(|| serializer.resolve_field_key(&bracketed));
+        let Some(value) = key.and_then(|resolved| entity.field_value(Some(resolved))) else {
+            break;
+        };
+        indexed.push(value.clone());
+    }
+    if !indexed.is_empty() {
+        return indexed;
+    }
+    serializer.resolve_field_key(path)
+        .and_then(|key| entity.field_value(Some(key)).cloned())
+        .into_iter()
+        .collect()
+}
+
+fn numeric_field_values(value: &FieldValue) -> Vec<f32> {
+    match value {
+        FieldValue::Bool(value) => vec![if *value { 1.0 } else { 0.0 }],
+        FieldValue::I32(value) => vec![*value as f32],
+        FieldValue::I64(value) => vec![*value as f32],
+        FieldValue::U32(value) => vec![*value as f32],
+        FieldValue::U64(value) => vec![*value as f32],
+        FieldValue::F32(value) => vec![*value],
+        FieldValue::Vector2(values) => values.to_vec(),
+        FieldValue::Vector3(values) | FieldValue::QAngle(values) => values.to_vec(),
+        FieldValue::Vector4(values) => values.to_vec(),
+        FieldValue::FloatVector(values) => values.clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn position_field_values(value: &FieldValue) -> Vec<[f32; 3]> {
+    match value {
+        FieldValue::Vector3(values) => vec![*values],
+        FieldValue::Vector2(values) => vec![[values[0], values[1], 0.0]],
+        FieldValue::Vector4(values) => vec![[values[0], values[1], values[2]]],
+        FieldValue::FloatVector(values) => values
+            .chunks_exact(3)
+            .map(|values| [values[0], values[1], values[2]])
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn collect_neutral_camp_timers(
+    entity: &boon::Entity,
+    serializer: &boon::Serializer,
+) -> Vec<NeutralCampTimerSample> {
+    let prefix = if serializer.name == "CCitadelGameRulesProxy" {
+        "m_pGameRules."
+    } else {
+        ""
+    };
+    let origins_path = format!("{prefix}m_vecNeutralCampTimerOrigins");
+    let times_path = format!("{prefix}m_vecNeutralCampNextSpawnTimes");
+    let mid_boss_path = format!("{prefix}m_vecNeutralCampTimerIsMidBoss");
+
+    let origins = read_indexed_or_flat_field_values(entity, serializer, &origins_path)
+        .iter()
+        .flat_map(position_field_values)
+        .filter(|position| position.iter().all(|value| value.is_finite()))
+        .collect::<Vec<_>>();
+    let next_times = read_indexed_or_flat_field_values(entity, serializer, &times_path)
+        .iter()
+        .flat_map(numeric_field_values)
+        .filter(|value| value.is_finite())
+        .collect::<Vec<_>>();
+    let mid_boss = read_indexed_or_flat_field_values(entity, serializer, &mid_boss_path)
+        .iter()
+        .flat_map(numeric_field_values)
+        .map(|value| value >= 0.5)
+        .collect::<Vec<_>>();
+
+    if origins.is_empty() || next_times.is_empty() {
+        return Vec::new();
+    }
+
+    origins.iter().enumerate().filter_map(|(index, position)| {
+        let next_spawn = *next_times.get(index)?;
+        Some(NeutralCampTimerSample {
+            x: position[0],
+            y: position[1],
+            z: position[2],
+            is_mid_boss: mid_boss.get(index).copied().unwrap_or(false),
+            next_spawn_game_time: (next_spawn > 0.0).then_some(next_spawn),
+        })
+    }).collect()
+}
+
 fn map_object_is_alive(kind: &str, life_state: Option<i64>, health: Option<i64>, max_health: Option<i64>) -> bool {
     if life_state.is_some_and(|state| state != 0) {
         return false;
@@ -303,8 +608,9 @@ fn map_object_is_alive(kind: &str, life_state: Option<i64>, health: Option<i64>,
 async fn inspect_replay(
     app: tauri::AppHandle,
     path: String,
+    inspection_id: u64,
 ) -> Result<ReplayPreflightReport, String> {
-    tauri::async_runtime::spawn_blocking(move || inspect_replay_file(path, app))
+    tauri::async_runtime::spawn_blocking(move || inspect_replay_file(path, app, inspection_id))
         .await
         .map_err(|error| format!("Replay worker failed: {error}"))?
 }
@@ -341,6 +647,7 @@ fn field_value_kind(value: &FieldValue) -> &'static str {
 fn inspect_replay_file(
     path: String,
     app: tauri::AppHandle,
+    inspection_id: u64,
 ) -> Result<ReplayPreflightReport, String> {
     let started = Instant::now();
     let replay_path = Path::new(&path);
@@ -403,12 +710,15 @@ fn inspect_replay_file(
     };
     let player_sample_interval = sample_interval_ticks(tick_interval_seconds);
 
-    // Event key names are schema metadata. Event values are discarded because they may
-    // contain player names, account identifiers, or other private match data.
+    // Keep only map-safe, numeric event data. No player names, Steam IDs, or account
+    // identifiers are copied into the replay map report.
     let mut event_counts = BTreeMap::<String, usize>::new();
     let mut event_field_names = BTreeMap::<String, BTreeSet<String>>::new();
     let events = parser.events(None)
         .map_err(|error| format!("Could not decode replay events: {error}"))?;
+    let mut player_deaths = Vec::<PlayerDeathMapEvent>::new();
+    let mut projectile_events = Vec::<ProjectileMapEvent>::new();
+    let mut ability_events = Vec::<AbilityMapEvent>::new();
     for event in &events {
         *event_counts.entry(event.name.to_string()).or_default() += 1;
         if !event.keys.is_empty() {
@@ -417,7 +727,131 @@ fn inspect_replay_file(
                 names.insert(field_name.to_string());
             }
         }
+        if event.name == "player_death" {
+            let event_number = |name: &str| {
+                event.keys.iter()
+                    .find(|(field, _)| field == name)
+                    .and_then(|(_, value)| value.parse::<f32>().ok())
+                    .filter(|value| value.is_finite())
+            };
+            if let (Some(x), Some(y)) = (event_number("victim_x"), event_number("victim_y")) {
+                player_deaths.push(PlayerDeathMapEvent {
+                    tick: event.tick,
+                    time_seconds: f64::from(event.tick) * tick_interval_seconds,
+                    x,
+                    y,
+                    z: event_number("victim_z"),
+                });
+            }
+        }
+
+        let event_time = f64::from(event.tick) * tick_interval_seconds;
+        match event.msg_type {
+            // Game-event protobufs: recorded firing ray and actual bullet impact trace.
+            450 => {
+                if let Ok(message) = CMsgFireBullets::decode(event.payload.as_slice()) {
+                    if message.fired_from_gun.unwrap_or(true) || message.ability_as_bullet.unwrap_or(false) {
+                        if let Some(origin) = finite_vector(message.origin.as_ref()) {
+                            if let Some((endpoint, is_estimated_path)) = fire_bullet_endpoint(&message, origin) {
+                                let distance = ((endpoint[0] - origin[0]).powi(2)
+                                    + (endpoint[1] - origin[1]).powi(2)
+                                    + (endpoint[2] - origin[2]).powi(2))
+                                    .sqrt();
+                                let speed = message.bullet_speed_override
+                                    .filter(|value| value.is_finite() && *value > 1.0 && *value <= 50_000.0);
+                                let travel_time_seconds = speed
+                                    .map(|value| distance / value)
+                                    .filter(|value| value.is_finite())
+                                    .unwrap_or(0.16)
+                                    .clamp(0.04, 0.75);
+                                projectile_events.push(ProjectileMapEvent {
+                                    tick: event.tick,
+                                    time_seconds: event_time,
+                                    kind: "fire",
+                                    start_x: origin[0],
+                                    start_y: origin[1],
+                                    start_z: origin[2],
+                                    end_x: endpoint[0],
+                                    end_y: endpoint[1],
+                                    end_z: endpoint[2],
+                                    shooter_entity_index: message.shooter_entity.filter(|index| *index >= 0),
+                                    shot_id: message.shot_id,
+                                    bullet_count: Some(message.bullets_override.unwrap_or(1)),
+                                    damage: None,
+                                    travel_time_seconds,
+                                    fired_from_gun: message.fired_from_gun.unwrap_or(true),
+                                    ability_as_bullet: message.ability_as_bullet.unwrap_or(false),
+                                    is_estimated_path,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            461 => {
+                if let Ok(message) = CMsgBulletImpact::decode(event.payload.as_slice()) {
+                    if let (Some(start), Some(end)) = (
+                        finite_vector(message.trace_start.as_ref()),
+                        finite_vector(message.impact_origin.as_ref()),
+                    ) {
+                        projectile_events.push(ProjectileMapEvent {
+                            tick: event.tick,
+                            time_seconds: event_time,
+                            kind: "impact",
+                            start_x: start[0],
+                            start_y: start[1],
+                            start_z: start[2],
+                            end_x: end[0],
+                            end_y: end[1],
+                            end_z: end[2],
+                            shooter_entity_index: boon::protobuf_handle_index(message.shooter_ehandle),
+                            shot_id: None,
+                            bullet_count: None,
+                            damage: message.damage,
+                            travel_time_seconds: 0.12,
+                            fired_from_gun: true,
+                            ability_as_bullet: false,
+                            is_estimated_path: false,
+                        });
+                    }
+                }
+            }
+            // Citadel user messages: an ability-use signal and an ability contact signal.
+            365 => {
+                if let Ok(message) = CCitadelUserMessageImportantAbilityUsed::decode(event.payload.as_slice()) {
+                    ability_events.push(AbilityMapEvent {
+                        tick: event.tick,
+                        time_seconds: event_time,
+                        event_kind: "used",
+                        actor_entity_index: boon::protobuf_handle_index(message.caster),
+                        player_entity_index: boon::protobuf_handle_index(message.player),
+                        victim_entity_index: None,
+                        ability_id: None,
+                        ability_name: message.ability_name.filter(|name| !name.trim().is_empty()),
+                        status_impact: None,
+                    });
+                }
+            }
+            338 => {
+                if let Ok(message) = CCitadelUserMsgAbilityNotify::decode(event.payload.as_slice()) {
+                    ability_events.push(AbilityMapEvent {
+                        tick: event.tick,
+                        time_seconds: event_time,
+                        event_kind: "notify",
+                        actor_entity_index: boon::protobuf_handle_index(message.attacker),
+                        player_entity_index: None,
+                        victim_entity_index: boon::protobuf_handle_index(message.victim),
+                        ability_id: message.ability_id,
+                        ability_name: None,
+                        status_impact: message.status_impact,
+                    });
+                }
+            }
+            _ => {}
+        }
     }
+    projectile_events.sort_by(|a, b| a.time_seconds.total_cmp(&b.time_seconds));
+    ability_events.sort_by(|a, b| a.time_seconds.total_cmp(&b.time_seconds));
     let game_event_count = events.len();
     drop(events);
 
@@ -430,6 +864,9 @@ fn inspect_replay_file(
     let mut pawn_max_health_key = None;
     let mut pawn_team_key = None;
     let mut pawn_life_state_key = None;
+    let mut pawn_camera_angles_key = None;
+    let mut pawn_eye_angles_key = None;
+    let mut pawn_camera_height_key = None;
     let mut pawn_current_souls_key = None;
     let mut pawn_spent_souls_key = None;
     let mut pawn_cell_keys = [None, None, None];
@@ -440,11 +877,25 @@ fn inspect_replay_file(
     let mut snapshots_scanned = 0_u64;
     let mut field_sample_count = 0_u64;
     let mut next_player_sample_tick = 0_i32;
-    let mut player_snapshots = Vec::<PlayerSnapshot>::new();
+    let mut player_snapshot_count = 0_u64;
+    let mut player_batch_count = 0_u64;
+    let mut player_batch = Vec::<PlayerSnapshot>::with_capacity(MAP_OBJECT_BATCH_SNAPSHOTS);
+    let mut player_stream_error: Option<String> = None;
     let map_object_sample_interval = map_object_sample_interval_ticks(tick_interval_seconds);
     let mut next_map_object_sample_tick = 0_i32;
     let mut map_object_keys = BTreeMap::<String, MapObjectKeys>::new();
-    let mut map_object_snapshots = Vec::<MapObjectSnapshot>::new();
+    let mut map_object_snapshot_count = 0_u64;
+    let mut map_object_batch_count = 0_u64;
+    let mut map_object_batch = Vec::<MapObjectSnapshot>::with_capacity(MAP_OBJECT_BATCH_SNAPSHOTS);
+    let mut map_object_stream_error: Option<String> = None;
+
+    // Keep last known positions by full entity lifetime. A prop is only removed
+    // from the map after an explicit Deleted transition, never on a PVS departure.
+    let mut breakable_keys = BTreeMap::<String, (MapObjectKeys, Option<u64>)>::new();
+    let mut breakable_live = HashMap::<boon::EntityId, BreakableState>::new();
+    let mut destroyed_breakable_ids = HashSet::<boon::EntityId>::new();
+    let mut destroyed_map_props = Vec::<DestroyedMapProp>::new();
+    let mut camp_timer_data_available = false;
 
     // Identify Urn carriers from the golden-idol modifier, not by guessing from
     // pickup proximity or disappearance. Boon caches and verifies its current
@@ -497,6 +948,11 @@ fn inspect_replay_file(
                 pawn_max_health_key = serializer.resolve_field_key("m_iMaxHealth");
                 pawn_team_key = serializer.resolve_field_key("m_iTeamNum");
                 pawn_life_state_key = serializer.resolve_field_key("m_lifeState");
+                pawn_camera_angles_key = serializer.resolve_field_key("m_angClientCamera");
+                pawn_eye_angles_key = serializer.resolve_field_key("m_angEyeAngles");
+                pawn_camera_height_key = serializer.resolve_field_key(
+                    "m_pCameraServices.m_flOldPlayerViewOffsetZ",
+                );
                 pawn_current_souls_key =
                     serializer.resolve_field_key("m_nCurrencies.m_nCurrencies");
                 pawn_spent_souls_key =
@@ -567,13 +1023,134 @@ fn inspect_replay_file(
         }
 
         let tick = context.tick();
-        if tick >= next_player_sample_tick {
+
+        for class_name in DESTROYABLE_MAP_PROP_CLASSES {
+            if !breakable_keys.contains_key(class_name) {
+                if let Some(serializer) = context.serializers().get(class_name) {
+                    breakable_keys.insert(
+                        class_name.to_string(),
+                        (
+                            MapObjectKeys::resolve(serializer),
+                            serializer.resolve_field_key("m_nSubclassID")
+                                .or_else(|| serializer.resolve_field_key("m_eLootType")),
+                        ),
+                    );
+                }
+            }
+        }
+
+        let changes = context.entities().entity_changes();
+
+        // Leaving the PVS is not destruction. Preserve the last known position
+        // until Boon reports a Deleted transition for this exact entity serial.
+
+        // Seed/update the last known state, including the sign-on baseline.
+        for &index in context.entities().updated_indices() {
+            let Some(entity) = context.entities().get(index) else {
+                continue;
+            };
+            let class_name = entity.class_name.as_ref();
+            if !entity.active || !is_destroyable_map_prop_class(class_name) {
+                continue;
+            }
+            let Some((keys, subclass_key)) = breakable_keys.get(class_name).copied() else {
+                continue;
+            };
+            let id = boon::EntityId::new(index, entity.serial);
+            if !has_fields(entity, &keys.cell)
+                || !has_fields(entity, &keys.offset)
+            {
+                continue;
+            }
+            let [x, y, z] = boon::world_position(entity, keys.cell, keys.offset);
+            if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                continue;
+            }
+            let subclass_id = subclass_key
+                .filter(|key| entity.fields.contains_key(key))
+                .map(|key| entity.get_u32(Some(key)))
+                .or_else(|| {
+                    if class_name == "CItemCrate" {
+                        context.serializers().get(class_name)
+                            .and_then(|serializer| serializer.resolve_field_key("m_eLootType"))
+                            .filter(|key| entity.fields.contains_key(key))
+                            .map(|key| entity.get_u32(Some(key)))
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_default();
+            let state = BreakableState {
+                class_name: class_name.to_string(),
+                subclass_id,
+                x,
+                y,
+                z,
+            };
+            let health = optional_i64(entity, keys.health);
+            let max_health = optional_i64(entity, keys.max_health);
+            if has_confirmed_zero_health(health, max_health) {
+                if destroyed_breakable_ids.insert(id) {
+                    destroyed_map_props.push(DestroyedMapProp {
+                        tick,
+                        time_seconds: f64::from(tick) * tick_interval_seconds,
+                        entity_index: index,
+                        entity_serial: entity.serial,
+                        class_name: state.class_name,
+                        subclass_id: state.subclass_id,
+                        x: state.x,
+                        y: state.y,
+                        z: state.z,
+                    });
+                }
+                breakable_live.remove(&id);
+                continue;
+            }
+            breakable_live.insert(id, state);
+        }
+
+        // Deleted is the only lifecycle transition that proves an entity has
+        // permanently ended. LeftPvs and Reactivated never remove a map marker.
+        for change in changes {
+            if !is_destroyable_map_prop_class(change.class_name.as_ref())
+                || change.kind != boon::EntityChangeKind::Deleted
+            {
+                continue;
+            }
+            // Boon also reports Deleted when an entity slot is replaced. A
+            // different serial currently occupying the slot means the previous
+            // entity lifetime was replaced/rebuilt, not necessarily destroyed.
+            if let Some(current) = context.entities().get(change.index) {
+                let current_id = boon::EntityId::new(current.index, current.serial);
+                if current_id != change.id() {
+                    breakable_live.remove(&change.id());
+                    continue;
+                }
+            }
+            if let Some(state) = breakable_live.remove(&change.id()) {
+                if destroyed_breakable_ids.insert(change.id()) {
+                    destroyed_map_props.push(DestroyedMapProp {
+                        tick,
+                        time_seconds: f64::from(tick) * tick_interval_seconds,
+                        entity_index: change.index,
+                        entity_serial: change.serial,
+                        class_name: state.class_name,
+                        subclass_id: state.subclass_id,
+                        x: state.x,
+                        y: state.y,
+                        z: state.z,
+                    });
+                }
+            }
+        }
+
+        if player_stream_error.is_none() && tick >= next_player_sample_tick {
             let mut players = Vec::<PlayerSample>::new();
 
             for (_, controller) in context.entities().iter() {
-                if !controller.active
-                    || controller.class_name.as_ref() != PLAYER_CONTROLLER_CLASS
-                {
+                // Inactive controllers remain in Boon's container. Their cached pawn
+                // position is shown as a faded last-seen marker until the slot is deleted.
+                if controller.class_name.as_ref() != PLAYER_CONTROLLER_CLASS {
                     continue;
                 }
 
@@ -595,7 +1172,7 @@ fn inspect_replay_file(
                     .get_handle(controller_hero_pawn_key)
                     .and_then(|handle| context.entities().get_by_handle(handle))
                     .filter(|candidate| {
-                        candidate.class_name.as_ref() == PLAYER_PAWN_CLASS && candidate.active
+                        candidate.class_name.as_ref() == PLAYER_PAWN_CLASS
                     })
                     .or_else(|| {
                         controller
@@ -603,7 +1180,6 @@ fn inspect_replay_file(
                             .and_then(|handle| context.entities().get_by_handle(handle))
                             .filter(|candidate| {
                                 candidate.class_name.as_ref() == PLAYER_PAWN_CLASS
-                                    && candidate.active
                             })
                     });
 
@@ -625,17 +1201,34 @@ fn inspect_replay_file(
                 let team_num = pawn
                     .and_then(|player_pawn| optional_i64(player_pawn, pawn_team_key))
                     .or_else(|| optional_i64(controller, controller_team_key));
+                let camera_angles = pawn
+                    .and_then(|player_pawn| optional_qangle(player_pawn, pawn_camera_angles_key))
+                    .or_else(|| {
+                        pawn.and_then(|player_pawn| optional_qangle(player_pawn, pawn_eye_angles_key))
+                    });
+                // This old view-offset field is only used when it looks like a plausible
+                // eye-height value. Otherwise the viewer uses its labelled fallback.
+                let camera_height = pawn
+                    .and_then(|player_pawn| optional_f32(player_pawn, pawn_camera_height_key))
+                    .filter(|height| (24.0..=160.0).contains(height));
 
                 players.push(PlayerSample {
                     slot,
+                    entity_index: pawn.map(|player_pawn| player_pawn.index),
+                    controller_entity_index: Some(controller.index),
                     team_num,
                     hero_id: optional_i64(controller, controller_hero_id_key),
                     x: position.map(|xyz| xyz.0),
                     y: position.map(|xyz| xyz.1),
                     z: position.map(|xyz| xyz.2),
+                    camera_pitch: camera_angles.map(|angles| angles[0]),
+                    camera_yaw: camera_angles.map(|angles| angles[1]),
+                    camera_roll: camera_angles.map(|angles| angles[2]),
+                    camera_height,
                     health: pawn.and_then(|p| optional_i64(p, pawn_health_key)),
                     max_health: pawn.and_then(|p| optional_i64(p, pawn_max_health_key)),
                     life_state: pawn.and_then(|p| optional_i64(p, pawn_life_state_key)),
+                    is_stale: !controller.active || pawn.is_some_and(|p| !p.active),
                     current_souls: pawn.and_then(|p| optional_i64(p, pawn_current_souls_key)),
                     spent_souls: pawn.and_then(|p| optional_i64(p, pawn_spent_souls_key)),
                     carrying_urn,
@@ -644,11 +1237,32 @@ fn inspect_replay_file(
 
             players.sort_by_key(|player| player.slot);
             if !players.is_empty() {
-                player_snapshots.push(PlayerSnapshot {
+                player_batch.push(PlayerSnapshot {
                     tick,
                     time_seconds: f64::from(tick) * tick_interval_seconds,
                     players,
                 });
+                player_snapshot_count += 1;
+
+                if player_batch.len() >= MAP_OBJECT_BATCH_SNAPSHOTS {
+                    let batch = PlayerSnapshotBatch {
+                        inspection_id,
+                        chunk_index: player_batch_count,
+                        snapshots: std::mem::replace(
+                            &mut player_batch,
+                            Vec::with_capacity(MAP_OBJECT_BATCH_SNAPSHOTS),
+                        ),
+                    };
+                    match app.emit("replay-player-samples", batch) {
+                        Ok(()) => player_batch_count += 1,
+                        Err(error) => {
+                            player_stream_error = Some(format!(
+                                "Could not stream replay player samples to the desktop window: {error}"
+                            ));
+                            player_batch.clear();
+                        }
+                    }
+                }
             }
 
             while next_player_sample_tick <= tick {
@@ -657,16 +1271,21 @@ fn inspect_replay_file(
             }
         }
 
-        if tick >= next_map_object_sample_tick {
+        if map_object_stream_error.is_none() && tick >= next_map_object_sample_tick {
             let mut objects = Vec::<MapObjectSample>::new();
+            let mut camp_timers = Vec::<NeutralCampTimerSample>::new();
             for (_, entity) in context.entities().iter() {
-                if !entity.active {
-                    continue;
-                }
+                // Inactive entities remain in Boon's container with their last decoded
+                // fields. Render them as faded last-seen markers, not as live or deleted.
                 let class_name = entity.class_name.as_ref();
                 let Some(kind) = map_object_kind(class_name) else {
                     continue;
                 };
+                // Fixed props and interactables are drawn from versioned map placements.
+                // Keep the high-frequency replay stream for moving units, objectives and Urn.
+                if !is_dynamic_map_object_kind(kind) || map_object_stream_error.is_some() {
+                    continue;
+                }
                 let keys = map_object_keys.entry(class_name.to_string()).or_insert_with(|| {
                     context.serializers().get(class_name)
                         .map(MapObjectKeys::resolve)
@@ -689,6 +1308,7 @@ fn inspect_replay_file(
                     entity_serial: entity.serial,
                     kind,
                     team_num: optional_i64(entity, keys.team),
+                    is_stale: !entity.active,
                     x,
                     y,
                     z,
@@ -696,12 +1316,60 @@ fn inspect_replay_file(
                     max_health,
                 });
             }
+            let mut mid_boss_next_spawn_game_time = None;
+            for class_name in ["CCitadelGameRulesProxy", "CCitadelGameRules"] {
+                let Some(entity) = context.entities().iter()
+                    .map(|(_, entity)| entity)
+                    .find(|entity| entity.active && entity.class_name.as_ref() == class_name)
+                else {
+                    continue;
+                };
+                if let Some(serializer) = context.serializers().get(class_name) {
+                    camp_timers = collect_neutral_camp_timers(entity, serializer);
+                    let prefix = if class_name == "CCitadelGameRulesProxy" { "m_pGameRules." } else { "" };
+                    let mid_boss_key = serializer.resolve_field_key(
+                        &format!("{prefix}m_tNextMidBossSpawnTime")
+                    );
+                    mid_boss_next_spawn_game_time = optional_f32(entity, mid_boss_key)
+                        .filter(|value| value.is_finite() && *value > 0.0);
+                    if !camp_timers.is_empty() || mid_boss_next_spawn_game_time.is_some() {
+                        camp_timer_data_available = true;
+                        break;
+                    }
+                }
+            }
+
             objects.sort_by_key(|object| (object.kind, object.entity_index, object.entity_serial));
-            map_object_snapshots.push(MapObjectSnapshot {
+            map_object_batch.push(MapObjectSnapshot {
                 tick,
                 time_seconds: f64::from(tick) * tick_interval_seconds,
+                game_time_seconds: game_time.filter(|value| value.is_finite()),
+                mid_boss_next_spawn_game_time,
                 objects,
+                camp_timers,
             });
+            map_object_snapshot_count += 1;
+
+            if map_object_batch.len() >= MAP_OBJECT_BATCH_SNAPSHOTS {
+                let batch = MapObjectSnapshotBatch {
+                    inspection_id,
+                    chunk_index: map_object_batch_count,
+                    snapshots: std::mem::replace(
+                        &mut map_object_batch,
+                        Vec::with_capacity(MAP_OBJECT_BATCH_SNAPSHOTS),
+                    ),
+                };
+                match app.emit("replay-map-object-samples", batch) {
+                    Ok(()) => map_object_batch_count += 1,
+                    Err(error) => {
+                        map_object_stream_error = Some(format!(
+                            "Could not stream replay map samples to the desktop window: {error}"
+                        ));
+                        map_object_batch.clear();
+                    }
+                }
+            }
+
             while next_map_object_sample_tick <= tick {
                 next_map_object_sample_tick = next_map_object_sample_tick
                     .saturating_add(map_object_sample_interval.max(1));
@@ -714,11 +1382,44 @@ fn inspect_replay_file(
                 ReplayProgress {
                     snapshots_scanned,
                     field_sample_count,
-                    player_snapshot_count: player_snapshots.len() as u64,
+                    player_snapshot_count,
                 },
             );
         }
     }).map_err(|error| format!("Could not scan replay entity snapshots: {error}"))?;
+
+    if let Some(error) = player_stream_error {
+        return Err(error);
+    }
+
+    if !player_batch.is_empty() {
+        let batch = PlayerSnapshotBatch {
+            inspection_id,
+            chunk_index: player_batch_count,
+            snapshots: std::mem::take(&mut player_batch),
+        };
+        app.emit("replay-player-samples", batch)
+            .map_err(|error| format!("Could not stream final replay player samples: {error}"))?;
+        player_batch_count += 1;
+    }
+
+    if let Some(error) = map_object_stream_error {
+        return Err(error);
+    }
+
+    if !map_object_batch.is_empty() {
+        let batch = MapObjectSnapshotBatch {
+            inspection_id,
+            chunk_index: map_object_batch_count,
+            snapshots: std::mem::take(&mut map_object_batch),
+        };
+        app.emit("replay-map-object-samples", batch)
+            .map_err(|error| format!("Could not stream final replay map samples: {error}"))?;
+        map_object_batch_count += 1;
+    }
+
+    // Only confirmed Deleted transitions are emitted as destruction events.
+    destroyed_map_props.sort_by_key(|event| (event.tick, event.entity_index, event.entity_serial));
 
     let entity_classes = class_peaks
         .into_iter()
@@ -752,6 +1453,8 @@ fn inspect_replay_file(
         .collect();
 
     let parse_duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    let projectile_event_count = projectile_events.len();
+    let ability_event_count = ability_events.len();
 
     Ok(ReplayPreflightReport {
         file_name,
@@ -767,14 +1470,25 @@ fn inspect_replay_file(
         event_fields,
         field_sample_interval: FIELD_SAMPLE_INTERVAL,
         field_sample_count,
-        player_snapshots,
-        map_object_snapshots,
+        inspection_id,
+        player_snapshot_count,
+        player_batch_count,
+        map_object_snapshot_count,
+        map_object_batch_count,
+        destroyed_map_props,
         urn_tracking_available,
+        camp_timer_data_available,
+        player_deaths,
+        projectile_events,
+        ability_events,
         map_object_sample_interval_ticks: map_object_sample_interval,
         parse_duration_ms,
         notes: format!(
-            "This is a local parser inspection report. Player samples use anonymous slots and never include names or Steam IDs. Dynamic map samples include observed troopers, objectives, Urn pickups, Sinner's Sacrifice machines, pickups and breakables at approximately 10 Hz. Static props and interactables are loaded from versioned map assets. Urn carrier state is tracked from the golden-idol modifier catalog (available: {}). PVS-inactive entities are not treated as destroyed.",
-            urn_tracking_available
+            "This is a local parser inspection report. Player samples use anonymous slots and never include names or Steam IDs. Player and moving-object timelines are streamed in bounded batches; moving map samples are approximately 10 Hz. Entities outside the PVS remain as faded last-seen markers while their cached state exists. Fixed boxes, statues, camps and interactables are loaded from versioned map assets. Static breakable markers are removed on a confirmed zero-health observation or Boon Deleted transition; LeftPvs alone is not destruction. Neutral-camp/Mid-Boss timer data is available in this replay: {}. Urn carrier state is tracked from the golden-idol modifier catalog (available: {}). Recorded projectile events: {}; ability-use/contact events: {}.",
+            camp_timer_data_available,
+            urn_tracking_available,
+            projectile_event_count,
+            ability_event_count
         ),
     })
 }
@@ -782,6 +1496,32 @@ fn inspect_replay_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    #[test]
+    fn fire_bullet_path_prefers_recorded_target_and_marks_direction_paths_estimated() {
+        let mut message = CMsgFireBullets::default();
+        message.origin = Some(CMsgVector {
+            x: Some(10.0), y: Some(20.0), z: Some(30.0), w: None,
+        });
+        message.target_pos = Some(CMsgVector {
+            x: Some(110.0), y: Some(120.0), z: Some(130.0), w: None,
+        });
+        let (target, estimated) = fire_bullet_endpoint(&message, [10.0, 20.0, 30.0]).unwrap();
+        assert_eq!(target, [110.0, 120.0, 130.0]);
+        assert!(!estimated);
+
+        message.target_pos = None;
+        message.angles = Some(boon_proto::proto::CMsgQAngle {
+            x: Some(0.0), y: Some(0.0), z: Some(0.0),
+        });
+        message.max_range = Some(100.0);
+        let (target, estimated) = fire_bullet_endpoint(&message, [10.0, 20.0, 30.0]).unwrap();
+        assert!(estimated);
+        assert!((target[0] - 110.0).abs() < 0.001);
+        assert!((target[1] - 20.0).abs() < 0.001);
+        assert!((target[2] - 30.0).abs() < 0.001);
+    }
 
     #[test]
     fn optional_replay_metadata_is_serialized_without_option_debug_text() {
@@ -818,6 +1558,58 @@ mod tests {
         ] {
             assert_eq!(map_object_kind(class_name), Some(expected));
         }
+    }
+
+    #[test]
+    fn breakable_and_golden_statue_lifecycles_are_tracked_as_destroyable_props() {
+        assert!(is_destroyable_map_prop_class("CItemCrate"));
+        assert!(is_destroyable_map_prop_class("CCitadel_BreakableProp"));
+        assert!(is_destroyable_map_prop_class("CBreakableProp"));
+        assert!(is_destroyable_map_prop_class("CBreakable"));
+        assert!(is_destroyable_map_prop_class("CCitadel_Nano_Predatory_Statue"));
+        assert!(!is_destroyable_map_prop_class("CNPC_Trooper"));
+    }
+
+    #[test]
+    fn only_moving_map_entities_are_included_in_high_frequency_samples() {
+        for kind in [
+            "trooper", "neutral", "guardian", "walker", "base_guardian",
+            "shrine", "patron", "mid_boss", "urn",
+        ] {
+            assert!(is_dynamic_map_object_kind(kind), "expected {kind} to be sampled");
+        }
+
+        for kind in ["breakable", "rejuvenator", "soul_bag"] {
+            assert!(is_dynamic_map_object_kind(kind), "expected {kind} to be sampled while active");
+        }
+
+        for kind in ["crate", "golden_statue"] {
+            assert!(!is_dynamic_map_object_kind(kind), "expected {kind} to use static map placements");
+        }
+        for kind in ["healing_snack", "sinners_sacrifice"] {
+            assert!(is_dynamic_map_object_kind(kind), "expected {kind} to use live replay samples");
+        }
+    }
+
+    #[test]
+    fn game_rules_timer_field_shapes_are_decoded_without_inventing_missing_values() {
+        assert_eq!(numeric_field_values(&FieldValue::FloatVector(vec![1.0, 2.0])), vec![1.0, 2.0]);
+        assert_eq!(position_field_values(&FieldValue::Vector3([1.0, 2.0, 3.0])), vec![[1.0, 2.0, 3.0]]);
+        assert_eq!(
+            position_field_values(&FieldValue::FloatVector(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0])),
+            vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+        );
+        assert_eq!(numeric_field_values(&FieldValue::Bool(true)), vec![1.0]);
+    }
+
+    #[test]
+    fn breakable_destruction_requires_a_real_zero_health_or_entity_deletion_signal() {
+        assert!(has_confirmed_zero_health(Some(0), Some(100)));
+        assert!(has_confirmed_zero_health(Some(-1), Some(100)));
+        assert!(!has_confirmed_zero_health(Some(1), Some(100)));
+        assert!(!has_confirmed_zero_health(Some(0), Some(0)));
+        assert!(!has_confirmed_zero_health(None, Some(100)));
+        assert!(!has_confirmed_zero_health(Some(0), None));
     }
 
     #[test]
