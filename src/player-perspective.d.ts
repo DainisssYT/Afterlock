@@ -18,6 +18,7 @@ export function interpolatePlayerPerspective(
   snapshots: readonly (TimedReplaySnapshot & { players: readonly PlayerPerspectiveSample[] })[],
   timeSeconds: number,
   slot: number,
+  positions?: readonly PlayerPerspectiveSample[],
 ): PlayerPerspectiveSample | null;
 export interface PerspectiveCamera {
   x: number;
@@ -35,6 +36,10 @@ export interface PerspectiveViewport {
   width: number;
   height: number;
 }
+export type PerspectiveProjector = (point: PerspectivePoint) => { x: number; y: number; depth: number } | null;
+export function createPerspectiveProjector(
+  camera: PerspectiveCamera, viewport: PerspectiveViewport, fieldOfView?: number,
+): PerspectiveProjector;
 export function projectPerspectivePoint(
   camera: PerspectiveCamera,
   point: PerspectivePoint,
