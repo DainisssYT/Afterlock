@@ -10,6 +10,7 @@ import routeIcon from "../assets/icons/tabler/route.svg?url";
 import { fitImageContain, projectWorldPosition, worldToMapFraction } from "./map-geometry.js";
 import { buildMapEndpointUrl, getTrustedMapImageUrl, isCurrentMapLoad } from "./map-assets.js";
 import { abilityEventsVisibleAtTime, advanceReplayTime, estimateElevationBaseline, filterPlausibleDeathEvents, findSnapshotIndexAtOrBefore, getCampTimersAtTime, interpolateMapObjects, interpolatePlayerPositions, projectilesVisibleAtTime, scaleForElevation, visibleStaticMapMarkers } from "./replay-playback.js";
+import { interpolatePlayerPerspective, projectPerspectivePoint } from "./player-perspective.js";
 
 interface CountRow {
   name: string;
@@ -121,6 +122,12 @@ interface PlayerDeathMapEvent {
   x: number;
   y: number;
   z: number | null;
+}
+
+interface PlayerMapHitTarget {
+  slot: number;
+  x: number;
+  y: number;
 }
 
 interface ProjectileMapEvent {
@@ -265,6 +272,15 @@ const appVersionLabel = byId<HTMLSpanElement>("app-version");
 const statusLine = byId<HTMLSpanElement>("status-line");
 const matchContext = byId<HTMLSpanElement>("match-context");
 const dropTarget = byId<HTMLElement>("drop-target");
+const playerFollowPanel = byId<HTMLElement>("player-follow-panel");
+const playerFollowHeader = byId<HTMLElement>("player-follow-header");
+const playerFollowName = byId<HTMLSpanElement>("player-follow-name");
+const playerFollowCanvas = byId<HTMLCanvasElement>("player-follow-canvas");
+const playerFollowSceneMessage = byId<HTMLDivElement>("player-follow-scene-message");
+const playerFollowStatus = byId<HTMLSpanElement>("player-follow-status");
+const playerFollowExpandButton = byId<HTMLButtonElement>("player-follow-expand");
+const playerFollowMinimizeButton = byId<HTMLButtonElement>("player-follow-minimize");
+const playerFollowCloseButton = byId<HTMLButtonElement>("player-follow-close");
 const dropState = byId<HTMLDivElement>("drop-state");
 const analysisState = byId<HTMLDivElement>("analysis-state");
 const analysisProgress = byId<HTMLParagraphElement>("analysis-progress");
@@ -329,6 +345,10 @@ let currentDestroyedMapProps: DestroyedMapProp[] = [];
 let currentDeathEvents: PlayerDeathMapEvent[] = [];
 let currentProjectileEvents: ProjectileMapEvent[] = [];
 let currentAbilityEvents: AbilityMapEvent[] = [];
+let selectedPlayerSlot: number | null = null;
+let currentMapPlayerHitTargets: PlayerMapHitTarget[] = [];
+let playerFollowPanelDragPointer: number | null = null;
+let playerFollowPanelDragOffset = { x: 0, y: 0 };
 let lastSeenMapObjectMarkers = 0;
 let campTimerDataAvailable = false;
 let replayElevationBaselineZ: number | null = null;
