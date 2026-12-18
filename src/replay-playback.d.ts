@@ -25,3 +25,23 @@ export function interpolateMapObjects(
   snapshots: readonly TimedMapObjectSnapshot[],
   timeSeconds: number,
 ): ReplayMapObject[];
+
+
+export interface StaticMapMarker {
+  kind: string;
+  x: number;
+  y: number;
+  z?: number;
+  team?: number | null;
+}
+export interface DestroyedMapPropEvent {
+  time_seconds: number;
+  x: number;
+  y: number;
+}
+export function visibleStaticMapMarkers<T extends StaticMapMarker>(
+  markers: readonly T[],
+  destroyedProps: readonly DestroyedMapPropEvent[],
+  timeSeconds: number,
+  maxDistance?: number,
+): T[];
