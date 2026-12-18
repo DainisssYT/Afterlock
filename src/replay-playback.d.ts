@@ -1,4 +1,5 @@
 export interface TimedReplaySnapshot { time_seconds: number }
+export function clearReplayInterpolationCache(): void;
 export function findSnapshotIndexAtOrBefore(snapshots: readonly TimedReplaySnapshot[], timeSeconds: number): number;
 export interface ReplayPlayerPosition { slot: number; x: number | null; y: number | null }
 export function interpolatePlayerPositions<T extends ReplayPlayerPosition>(
@@ -41,6 +42,11 @@ export interface DestroyedMapPropEvent {
   x: number;
   y: number;
 }
+export function indexStaticMapMarkerRemovals(
+  markers: readonly StaticMapMarker[],
+  destroyedProps: readonly DestroyedMapPropEvent[],
+  maxDistance?: number,
+): Array<{ index: number; time_seconds: number }>;
 export function visibleStaticMapMarkers<T extends StaticMapMarker>(
   markers: readonly T[],
   destroyedProps: readonly DestroyedMapPropEvent[],

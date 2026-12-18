@@ -21,7 +21,7 @@ function interpolateAngle(start, end, progress) {
   return normalizeDegrees(start + delta * progress);
 }
 
-export function interpolatePlayerPerspective(snapshots, timeSeconds, slot) {
+export function interpolatePlayerPerspective(snapshots, timeSeconds, slot, positions = null) {
   if (!Array.isArray(snapshots) || !Number.isFinite(timeSeconds) ||
       !Number.isInteger(slot) || slot < 0) return null;
   const index = findSnapshotIndexAtOrBefore(snapshots, timeSeconds);
@@ -41,10 +41,8 @@ export function interpolatePlayerPerspective(snapshots, timeSeconds, slot) {
     nextPlayer = next.players.find(player => player.slot === slot) ?? null;
   }
 
-  const [interpolatedPosition] = interpolatePlayerPositions(
-    [current, ...(next ? [next] : [])],
-    timeSeconds,
-  ).filter(player => player.slot === slot);
+  const interpolatedPosition = (positions ?? interpolatePlayerPositions(snapshots, timeSeconds))
+    .find(player => player.slot === slot);
 
   return {
     ...(interpolatedPosition ?? currentPlayer),
@@ -76,29 +74,38 @@ export function interpolatePlayerPerspective(snapshots, timeSeconds, slot) {
  * Source 2 camera angles are pitch/yaw/roll in degrees; positive pitch looks down.
  */
 export function projectPerspectivePoint(camera, point, viewport, fieldOfView = 74) {
-  if (!camera || !point || !viewport ||
+  return createPerspectiveProjector(camera, viewport, fieldOfView)(point);
+}
+
+// The camera is shared by every vertex in a frame. Compute its basis once.
+export function createPerspectiveProjector(camera, viewport, fieldOfView = 74) {
+  if (!camera || !viewport ||
       ![camera.x, camera.y, camera.z, camera.camera_pitch, camera.camera_yaw,
-        point.x, point.y, point.z, viewport.width, viewport.height, fieldOfView]
+        viewport.width, viewport.height, fieldOfView]
         .every(Number.isFinite) ||
       viewport.width <= 0 || viewport.height <= 0 ||
-      fieldOfView <= 1 || fieldOfView >= 179) return null;
+      fieldOfView <= 1 || fieldOfView >= 179) return () => null;
 
   const yaw = camera.camera_yaw * Math.PI / 180;
   const pitch = camera.camera_pitch * Math.PI / 180;
-  const dx = point.x - camera.x;
-  const dy = point.y - camera.y;
-  const dz = point.z - camera.z;
-
-  const right = -Math.sin(yaw) * dx + Math.cos(yaw) * dy;
-  const forward = Math.cos(yaw) * dx + Math.sin(yaw) * dy;
-  const cameraUp = Math.cos(pitch) * dz + Math.sin(pitch) * forward;
-  const depth = Math.cos(pitch) * forward - Math.sin(pitch) * dz;
-  if (!Number.isFinite(depth) || depth <= 24) return null;
-
+  const sinYaw = Math.sin(yaw), cosYaw = Math.cos(yaw);
+  const sinPitch = Math.sin(pitch), cosPitch = Math.cos(pitch);
   const focalLength = Math.min(viewport.width, viewport.height) /
     (2 * Math.tan(fieldOfView * Math.PI / 360));
-  const x = viewport.width / 2 + focalLength * right / depth;
-  const y = viewport.height * 0.52 - focalLength * cameraUp / depth;
-  if (![x, y].every(Number.isFinite)) return null;
-  return { x, y, depth };
+  return point => {
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y) ||
+        !Number.isFinite(point.z)) return null;
+    const dx = point.x - camera.x;
+    const dy = point.y - camera.y;
+    const dz = point.z - camera.z;
+    const right = -sinYaw * dx + cosYaw * dy;
+    const forward = cosYaw * dx + sinYaw * dy;
+    const cameraUp = cosPitch * dz + sinPitch * forward;
+    const depth = cosPitch * forward - sinPitch * dz;
+    if (!Number.isFinite(depth) || depth <= 24) return null;
+    const x = viewport.width / 2 + focalLength * right / depth;
+    const y = viewport.height * 0.52 - focalLength * cameraUp / depth;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return { x, y, depth };
+  };
 }

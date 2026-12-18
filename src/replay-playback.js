@@ -32,11 +32,12 @@ export function interpolatePlayerPositions(snapshots, timeSeconds) {
   const progress = Math.max(0, Math.min(1,
     (timeSeconds - current.time_seconds) / (next.time_seconds - current.time_seconds),
   ));
-  const nextBySlot = new Map(next.players.map(player => [player.slot, player]));
+  const pairs = interpolationPairs(current, next, "players", player => player.slot);
 
-  return current.players.map(player => {
-    const later = nextBySlot.get(player.slot);
+  return current.players.map((player, index) => {
+    const later = pairs[index];
     if (!hasPosition(player) || !hasPosition(later)) return player;
+    if (player.x === later.x && player.y === later.y && player.z === later.z) return player;
     return {
       ...player,
       x: player.x + (later.x - player.x) * progress,
@@ -65,12 +66,12 @@ export function interpolateMapObjects(snapshots, timeSeconds) {
   const progress = Math.max(0, Math.min(1,
     (timeSeconds - current.time_seconds) / (next.time_seconds - current.time_seconds),
   ));
-  const nextByIdentity = new Map(
-    next.objects.map(object => [object.entity_index + ":" + object.entity_serial, object]),
+  const pairs = interpolationPairs(
+    current, next, "objects", object => object.entity_index + ":" + object.entity_serial,
   );
-  return current.objects.map(object => {
-    const later = nextByIdentity.get(object.entity_index + ":" + object.entity_serial);
-    if (!later) return object;
+  return current.objects.map((object, index) => {
+    const later = pairs[index];
+    if (!later || (object.x === later.x && object.y === later.y && object.z === later.z)) return object;
     return {
       ...object,
       x: object.x + (later.x - object.x) * progress,
@@ -78,6 +79,23 @@ export function interpolateMapObjects(snapshots, timeSeconds) {
       z: object.z + (later.z - object.z) * progress,
     };
   });
+}
+
+// Replay snapshots are immutable after loading. Reuse entity matches across
+// frames so interpolation only computes positions while the playhead moves.
+const pairCache = { players: null, objects: null };
+export function clearReplayInterpolationCache() {
+  pairCache.players = null;
+  pairCache.objects = null;
+}
+
+function interpolationPairs(current, next, field, identity) {
+  const cached = pairCache[field];
+  if (cached?.current === current && cached.next === next) return cached.pairs;
+  const nextByIdentity = new Map(next[field].map(item => [identity(item), item]));
+  const pairs = current[field].map(item => nextByIdentity.get(identity(item)));
+  pairCache[field] = { current, next, pairs };
+  return pairs;
 }
 
 export function advanceReplayTime(currentTime, elapsedWallSeconds, speed, endTime) {
@@ -98,24 +116,26 @@ const BREAKABLE_STATIC_KINDS = new Set([
   "breakable",
 ]);
 
-// Map asset placements and replay entity origins can differ slightly. Only
-// match a nearby breakable placement, choosing the closest remaining marker.
-export function visibleStaticMapMarkers(markers, destroyedProps, timeSeconds, maxDistance = 256) {
-  if (!Array.isArray(markers) || markers.length === 0 ||
-      !Array.isArray(destroyedProps) || destroyedProps.length === 0 ||
-      !Number.isFinite(timeSeconds) || !Number.isFinite(maxDistance) || maxDistance < 0) {
-    return Array.isArray(markers) ? markers : [];
+// Match each destruction once. The spatial buckets avoid comparing every
+// destroyed prop with every map placement when a replay is loaded.
+export function indexStaticMapMarkerRemovals(markers, destroyedProps, maxDistance = 256) {
+  if (!Array.isArray(markers) || !Array.isArray(destroyedProps) ||
+      !Number.isFinite(maxDistance) || maxDistance < 0) return [];
+  const cellSize = maxDistance || 1;
+  const buckets = new Map();
+  for (let index = 0; index < markers.length; index += 1) {
+    const marker = markers[index];
+    if (!BREAKABLE_STATIC_KINDS.has(marker?.kind) ||
+        !Number.isFinite(marker.x) || !Number.isFinite(marker.y)) continue;
+    const key = Math.floor(marker.x / cellSize) + ":" + Math.floor(marker.y / cellSize);
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(index);
   }
-
-  const candidates = markers
-    .map((marker, index) => ({ marker, index }))
-    .filter(({ marker }) => BREAKABLE_STATIC_KINDS.has(marker?.kind) &&
-      Number.isFinite(marker.x) && Number.isFinite(marker.y));
   const removed = new Set();
+  const removals = [];
   const maxDistanceSquared = maxDistance * maxDistance;
   const events = destroyedProps
     .filter(event => Number.isFinite(event?.time_seconds) &&
-      event.time_seconds <= timeSeconds &&
       Number.isFinite(event.x) && Number.isFinite(event.y))
     .slice()
     .sort((left, right) => left.time_seconds - right.time_seconds);
@@ -128,20 +148,41 @@ export function visibleStaticMapMarkers(markers, destroyedProps, timeSeconds, ma
         : BREAKABLE_STATIC_KINDS;
     let nearest = -1;
     let nearestDistanceSquared = maxDistanceSquared;
-    for (const { marker, index } of candidates) {
-      if (removed.has(index) || !allowedKinds.has(marker.kind)) continue;
-      const dx = marker.x - event.x;
-      const dy = marker.y - event.y;
-      const distanceSquared = dx * dx + dy * dy;
-      if (distanceSquared <= nearestDistanceSquared) {
-        nearest = index;
-        nearestDistanceSquared = distanceSquared;
+    const cellX = Math.floor(event.x / cellSize);
+    const cellY = Math.floor(event.y / cellSize);
+    for (let offsetX = -1; offsetX <= 1; offsetX += 1) {
+      for (let offsetY = -1; offsetY <= 1; offsetY += 1) {
+        const x = cellX + offsetX;
+        const y = cellY + offsetY;
+        for (const index of buckets.get(x + ":" + y) ?? []) {
+          const marker = markers[index];
+          if (removed.has(index) || !allowedKinds.has(marker.kind)) continue;
+          const dx = marker.x - event.x;
+          const dy = marker.y - event.y;
+          const distanceSquared = dx * dx + dy * dy;
+          if (distanceSquared < nearestDistanceSquared ||
+              (distanceSquared === nearestDistanceSquared && index > nearest)) {
+            nearest = index;
+            nearestDistanceSquared = distanceSquared;
+          }
+        }
       }
     }
-    if (nearest >= 0) removed.add(nearest);
+    if (nearest >= 0) {
+      removed.add(nearest);
+      removals.push({ index: nearest, time_seconds: event.time_seconds });
+    }
   }
+  return removals;
+}
 
-  return markers.filter((_marker, index) => !removed.has(index));
+export function visibleStaticMapMarkers(markers, destroyedProps, timeSeconds, maxDistance = 256) {
+  if (!Array.isArray(markers)) return [];
+  if (!Number.isFinite(timeSeconds)) return markers;
+  const removed = new Set(indexStaticMapMarkerRemovals(markers, destroyedProps, maxDistance)
+    .filter(removal => removal.time_seconds <= timeSeconds)
+    .map(removal => removal.index));
+  return removed.size ? markers.filter((_marker, index) => !removed.has(index)) : markers;
 }
 
 function hasPosition(player) {
