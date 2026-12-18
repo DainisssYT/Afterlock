@@ -155,10 +155,21 @@ struct MapObjectSample {
 }
 
 #[derive(Debug, Serialize, Clone)]
+struct NeutralCampTimerSample {
+    x: f32,
+    y: f32,
+    z: f32,
+    is_mid_boss: bool,
+    next_spawn_game_time: Option<f32>,
+}
+
+#[derive(Debug, Serialize, Clone)]
 struct MapObjectSnapshot {
     tick: i32,
     time_seconds: f64,
+    game_time_seconds: Option<f32>,
     objects: Vec<MapObjectSample>,
+    camp_timers: Vec<NeutralCampTimerSample>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -169,8 +180,11 @@ struct MapObjectSnapshotBatch {
 }
 
 const MAP_OBJECT_BATCH_SNAPSHOTS: usize = 100;
-const DESTROYABLE_MAP_PROP_CLASSES: [&str; 2] = [
+const DESTROYABLE_MAP_PROP_CLASSES: [&str; 5] = [
+    "CItemCrate",
     "CCitadel_BreakableProp",
+    "CBreakableProp",
+    "CBreakable",
     "CCitadel_Nano_Predatory_Statue",
 ];
 
@@ -198,6 +212,15 @@ struct DestroyedMapProp {
     x: f32,
     y: f32,
     z: f32,
+}
+
+#[derive(Debug, Serialize, Clone)]
+struct PlayerDeathMapEvent {
+    tick: i32,
+    time_seconds: f64,
+    x: f32,
+    y: f32,
+    z: Option<f32>,
 }
 
 #[derive(Debug, Default)]
@@ -228,6 +251,8 @@ struct ReplayPreflightReport {
     map_object_batch_count: u64,
     destroyed_map_props: Vec<DestroyedMapProp>,
     urn_tracking_available: bool,
+    camp_timer_data_available: bool,
+    player_deaths: Vec<PlayerDeathMapEvent>,
     map_object_sample_interval_ticks: i32,
     parse_duration_ms: u64,
     notes: String,
@@ -348,7 +373,110 @@ fn is_dynamic_map_object_kind(kind: &str) -> bool {
             | "breakable"
             | "rejuvenator"
             | "soul_bag"
+            | "healing_snack"
+            | "sinners_sacrifice"
     )
+}
+
+fn read_indexed_or_flat_field_values(
+    entity: &boon::Entity,
+    serializer: &boon::Serializer,
+    path: &str,
+) -> Vec<FieldValue> {
+    let mut indexed = Vec::new();
+    for index in 0..64 {
+        let dotted = format!("{path}.{index}");
+        let bracketed = format!("{path}[{index}]");
+        let key = serializer
+            .resolve_field_key(&dotted)
+            .or_else(|| serializer.resolve_field_key(&bracketed));
+        let Some(value) = key.and_then(|resolved| entity.field_value(Some(resolved))) else {
+            if index == 0 { continue; }
+            break;
+        };
+        indexed.push(value.clone());
+    }
+    if !indexed.is_empty() {
+        return indexed;
+    }
+    serializer.resolve_field_key(path)
+        .and_then(|key| entity.field_value(Some(key)).cloned())
+        .into_iter()
+        .collect()
+}
+
+fn numeric_field_values(value: &FieldValue) -> Vec<f32> {
+    match value {
+        FieldValue::Bool(value) => vec![if *value { 1.0 } else { 0.0 }],
+        FieldValue::I32(value) => vec![*value as f32],
+        FieldValue::I64(value) => vec![*value as f32],
+        FieldValue::U32(value) => vec![*value as f32],
+        FieldValue::U64(value) => vec![*value as f32],
+        FieldValue::F32(value) => vec![*value],
+        FieldValue::Vector2(values) => values.to_vec(),
+        FieldValue::Vector3(values) | FieldValue::QAngle(values) => values.to_vec(),
+        FieldValue::Vector4(values) => values.to_vec(),
+        FieldValue::FloatVector(values) => values.clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn position_field_values(value: &FieldValue) -> Vec<[f32; 3]> {
+    match value {
+        FieldValue::Vector3(values) => vec![*values],
+        FieldValue::Vector2(values) => vec![[values[0], values[1], 0.0]],
+        FieldValue::Vector4(values) => vec![[values[0], values[1], values[2]]],
+        FieldValue::FloatVector(values) => values
+            .chunks_exact(3)
+            .map(|values| [values[0], values[1], values[2]])
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn collect_neutral_camp_timers(
+    entity: &boon::Entity,
+    serializer: &boon::Serializer,
+) -> Vec<NeutralCampTimerSample> {
+    let prefix = if serializer.name == "CCitadelGameRulesProxy" {
+        "m_pGameRules."
+    } else {
+        ""
+    };
+    let origins_path = format!("{prefix}m_vecNeutralCampTimerOrigins");
+    let times_path = format!("{prefix}m_vecNeutralCampNextSpawnTimes");
+    let mid_boss_path = format!("{prefix}m_vecNeutralCampTimerIsMidBoss");
+
+    let origins = read_indexed_or_flat_field_values(entity, serializer, &origins_path)
+        .iter()
+        .flat_map(position_field_values)
+        .filter(|position| position.iter().all(|value| value.is_finite()))
+        .collect::<Vec<_>>();
+    let next_times = read_indexed_or_flat_field_values(entity, serializer, &times_path)
+        .iter()
+        .flat_map(numeric_field_values)
+        .filter(|value| value.is_finite())
+        .collect::<Vec<_>>();
+    let mid_boss = read_indexed_or_flat_field_values(entity, serializer, &mid_boss_path)
+        .iter()
+        .flat_map(numeric_field_values)
+        .map(|value| value >= 0.5)
+        .collect::<Vec<_>>();
+
+    if origins.is_empty() || next_times.is_empty() {
+        return Vec::new();
+    }
+
+    origins.iter().enumerate().filter_map(|(index, position)| {
+        let next_spawn = *next_times.get(index)?;
+        Some(NeutralCampTimerSample {
+            x: position[0],
+            y: position[1],
+            z: position[2],
+            is_mid_boss: mid_boss.get(index).copied().unwrap_or(false),
+            next_spawn_game_time: (next_spawn > 0.0).then_some(next_spawn),
+        })
+    }).collect()
 }
 
 fn map_object_is_alive(kind: &str, life_state: Option<i64>, health: Option<i64>, max_health: Option<i64>) -> bool {
@@ -473,18 +601,37 @@ fn inspect_replay_file(
     };
     let player_sample_interval = sample_interval_ticks(tick_interval_seconds);
 
-    // Event key names are schema metadata. Event values are discarded because they may
-    // contain player names, account identifiers, or other private match data.
+    // Event names/field names are diagnostic metadata. The map only retains anonymous
+    // victim coordinates for player_death events; identifiers and other event values
+    // are intentionally discarded.
     let mut event_counts = BTreeMap::<String, usize>::new();
     let mut event_field_names = BTreeMap::<String, BTreeSet<String>>::new();
     let events = parser.events(None)
         .map_err(|error| format!("Could not decode replay events: {error}"))?;
+    let mut player_deaths = Vec::<PlayerDeathMapEvent>::new();
     for event in &events {
         *event_counts.entry(event.name.to_string()).or_default() += 1;
         if !event.keys.is_empty() {
             let names = event_field_names.entry(event.name.to_string()).or_default();
             for (field_name, _value) in &event.keys {
                 names.insert(field_name.to_string());
+            }
+        }
+        if event.name == "player_death" {
+            let event_number = |name: &str| {
+                event.keys.iter()
+                    .find(|(field, _)| field == name)
+                    .and_then(|(_, value)| value.parse::<f32>().ok())
+                    .filter(|value| value.is_finite())
+            };
+            if let (Some(x), Some(y)) = (event_number("victim_x"), event_number("victim_y")) {
+                player_deaths.push(PlayerDeathMapEvent {
+                    tick: event.tick,
+                    time_seconds: f64::from(event.tick) * tick_interval_seconds,
+                    x,
+                    y,
+                    z: event_number("victim_z"),
+                });
             }
         }
     }
@@ -522,13 +669,12 @@ fn inspect_replay_file(
     let mut map_object_batch = Vec::<MapObjectSnapshot>::with_capacity(MAP_OBJECT_BATCH_SNAPSHOTS);
     let mut map_object_stream_error: Option<String> = None;
 
-    // Track breakable entity lifetimes separately from the 10 Hz live-object
-    // stream. Leaving the PVS is only a candidate: a later reactivation cancels
-    // it, and only terminal leaves remaining at replay end are treated as broken.
+    // Keep last known positions by full entity lifetime. A prop is only removed
+    // from the map after an explicit Deleted transition, never on a PVS departure.
     let mut breakable_keys = BTreeMap::<String, (MapObjectKeys, Option<u64>)>::new();
     let mut breakable_live = HashMap::<boon::EntityId, BreakableState>::new();
-    let mut breakable_pending =
-        HashMap::<boon::EntityId, (i32, BreakableState)>::new();
+    let mut destroyed_map_props = Vec::<DestroyedMapProp>::new();
+    let mut camp_timer_data_available = false;
 
     // Identify Urn carriers from the golden-idol modifier, not by guessing from
     // pickup proximity or disappearance. Boon caches and verifies its current
@@ -659,7 +805,8 @@ fn inspect_replay_file(
                         class_name.to_string(),
                         (
                             MapObjectKeys::resolve(serializer),
-                            serializer.resolve_field_key("m_nSubclassID"),
+                            serializer.resolve_field_key("m_nSubclassID")
+                                .or_else(|| serializer.resolve_field_key("m_eLootType")),
                         ),
                     );
                 }
@@ -668,14 +815,8 @@ fn inspect_replay_file(
 
         let changes = context.entities().entity_changes();
 
-        // Reactivation proves that an earlier PVS departure was not a break.
-        for change in changes {
-            if is_destroyable_map_prop_class(change.class_name.as_ref())
-                && change.kind == boon::EntityChangeKind::Reactivated
-            {
-                breakable_pending.remove(&change.id());
-            }
-        }
+        // Leaving the PVS is not destruction. Preserve the last known position
+        // until Boon reports a Deleted transition for this exact entity serial.
 
         // Seed/update the last known state, including the sign-on baseline.
         for &index in context.entities().updated_indices() {
@@ -690,8 +831,7 @@ fn inspect_replay_file(
                 continue;
             };
             let id = boon::EntityId::new(index, entity.serial);
-            if breakable_pending.contains_key(&id)
-                || !has_fields(entity, &keys.cell)
+            if !has_fields(entity, &keys.cell)
                 || !has_fields(entity, &keys.offset)
             {
                 continue;
@@ -703,6 +843,16 @@ fn inspect_replay_file(
             let subclass_id = subclass_key
                 .filter(|key| entity.fields.contains_key(key))
                 .map(|key| entity.get_u32(Some(key)))
+                .or_else(|| {
+                    if class_name == "CItemCrate" {
+                        context.serializers().get(class_name)
+                            .and_then(|serializer| serializer.resolve_field_key("m_eLootType"))
+                            .filter(|key| entity.fields.contains_key(key))
+                            .map(|key| entity.get_u32(Some(key)))
+                    } else {
+                        None
+                    }
+                })
                 .unwrap_or_default();
             breakable_live.insert(
                 id,
@@ -716,36 +866,26 @@ fn inspect_replay_file(
             );
         }
 
-        // Slot replacement/full-packet rebuilds must not be mistaken for
-        // destruction of the previous entity lifetime.
+        // Deleted is the only lifecycle transition that proves an entity has
+        // permanently ended. LeftPvs and Reactivated never remove a map marker.
         for change in changes {
-            if !is_destroyable_map_prop_class(change.class_name.as_ref()) {
+            if !is_destroyable_map_prop_class(change.class_name.as_ref())
+                || change.kind != boon::EntityChangeKind::Deleted
+            {
                 continue;
             }
-            match change.kind {
-                boon::EntityChangeKind::LeftPvs => {
-                    if let Some(state) = breakable_live.remove(&change.id()) {
-                        breakable_pending
-                            .entry(change.id())
-                            .or_insert((tick, state));
-                    }
-                }
-                boon::EntityChangeKind::Deleted => {
-                    if let Some(current) = context.entities().get(change.index) {
-                        let current_id =
-                            boon::EntityId::new(current.index, current.serial);
-                        if current_id != change.id() {
-                            breakable_live.remove(&change.id());
-                        }
-                        continue;
-                    }
-                    if let Some(state) = breakable_live.remove(&change.id()) {
-                        breakable_pending
-                            .entry(change.id())
-                            .or_insert((tick, state));
-                    }
-                }
-                _ => {}
+            if let Some(state) = breakable_live.remove(&change.id()) {
+                destroyed_map_props.push(DestroyedMapProp {
+                    tick,
+                    time_seconds: f64::from(tick) * tick_interval_seconds,
+                    entity_index: change.index,
+                    entity_serial: change.serial,
+                    class_name: state.class_name,
+                    subclass_id: state.subclass_id,
+                    x: state.x,
+                    y: state.y,
+                    z: state.z,
+                });
             }
         }
 
@@ -862,6 +1002,7 @@ fn inspect_replay_file(
 
         if map_object_stream_error.is_none() && tick >= next_map_object_sample_tick {
             let mut objects = Vec::<MapObjectSample>::new();
+            let mut camp_timers = Vec::<NeutralCampTimerSample>::new();
             for (_, entity) in context.entities().iter() {
                 if !entity.active {
                     continue;
@@ -904,11 +1045,29 @@ fn inspect_replay_file(
                     max_health,
                 });
             }
+            for class_name in ["CCitadelGameRulesProxy", "CCitadelGameRules"] {
+                let Some(entity) = context.entities().iter()
+                    .map(|(_, entity)| entity)
+                    .find(|entity| entity.active && entity.class_name.as_ref() == class_name)
+                else {
+                    continue;
+                };
+                if let Some(serializer) = context.serializers().get(class_name) {
+                    camp_timers = collect_neutral_camp_timers(entity, serializer);
+                    if !camp_timers.is_empty() {
+                        camp_timer_data_available = true;
+                        break;
+                    }
+                }
+            }
+
             objects.sort_by_key(|object| (object.kind, object.entity_index, object.entity_serial));
             map_object_batch.push(MapObjectSnapshot {
                 tick,
                 time_seconds: f64::from(tick) * tick_interval_seconds,
+                game_time_seconds: game_time.filter(|value| value.is_finite()),
                 objects,
+                camp_timers,
             });
             map_object_snapshot_count += 1;
 
@@ -980,22 +1139,7 @@ fn inspect_replay_file(
         map_object_batch_count += 1;
     }
 
-    // Boon's lifecycle tracker confirms terminal PVS departures only after the
-    // complete replay has been scanned and no matching entity lifetime reactivated.
-    let mut destroyed_map_props: Vec<_> = breakable_pending
-        .into_iter()
-        .map(|(id, (tick, state))| DestroyedMapProp {
-            tick,
-            time_seconds: f64::from(tick) * tick_interval_seconds,
-            entity_index: id.index,
-            entity_serial: id.serial,
-            class_name: state.class_name,
-            subclass_id: state.subclass_id,
-            x: state.x,
-            y: state.y,
-            z: state.z,
-        })
-        .collect();
+    // Only confirmed Deleted transitions are emitted as destruction events.
     destroyed_map_props.sort_by_key(|event| (event.tick, event.entity_index, event.entity_serial));
 
     let entity_classes = class_peaks
@@ -1052,10 +1196,13 @@ fn inspect_replay_file(
         map_object_batch_count,
         destroyed_map_props,
         urn_tracking_available,
+        camp_timer_data_available,
+        player_deaths,
         map_object_sample_interval_ticks: map_object_sample_interval,
         parse_duration_ms,
         notes: format!(
-            "This is a local parser inspection report. Player samples use anonymous slots and never include names or Steam IDs. Moving units, objectives, the Urn, breakables and transient pickups are streamed in bounded batches at approximately 10 Hz. Fixed boxes, statues, camps and interactables are loaded from versioned map assets. Breakable props are removed only after their entity lifetime leaves the PVS and never reactivates during the replay. Urn carrier state is tracked from the golden-idol modifier catalog (available: {}).",
+            "This is a local parser inspection report. Player samples use anonymous slots and never include names or Steam IDs. Moving units, objectives, pickups, the Urn and machines are streamed in bounded batches at approximately 10 Hz. Fixed boxes, statues, camps and interactables are loaded from versioned map assets. Static breakable markers are removed only when Boon reports a Deleted entity transition; LeftPvs is not treated as destruction. Neutral-camp timer vectors are available in this replay: {}. Urn carrier state is tracked from the golden-idol modifier catalog (available: {}).",
+            camp_timer_data_available,
             urn_tracking_available
         ),
     })
@@ -1104,9 +1251,11 @@ mod tests {
 
     #[test]
     fn breakable_and_golden_statue_lifecycles_are_tracked_as_destroyable_props() {
+        assert!(is_destroyable_map_prop_class("CItemCrate"));
         assert!(is_destroyable_map_prop_class("CCitadel_BreakableProp"));
+        assert!(is_destroyable_map_prop_class("CBreakableProp"));
+        assert!(is_destroyable_map_prop_class("CBreakable"));
         assert!(is_destroyable_map_prop_class("CCitadel_Nano_Predatory_Statue"));
-        assert!(!is_destroyable_map_prop_class("CItemCrate"));
         assert!(!is_destroyable_map_prop_class("CNPC_Trooper"));
     }
 
@@ -1123,11 +1272,23 @@ mod tests {
             assert!(is_dynamic_map_object_kind(kind), "expected {kind} to be sampled while active");
         }
 
-        for kind in [
-            "crate", "golden_statue", "healing_snack", "sinners_sacrifice",
-        ] {
+        for kind in ["crate", "golden_statue"] {
             assert!(!is_dynamic_map_object_kind(kind), "expected {kind} to use static map placements");
         }
+        for kind in ["healing_snack", "sinners_sacrifice"] {
+            assert!(is_dynamic_map_object_kind(kind), "expected {kind} to use live replay samples");
+        }
+    }
+
+    #[test]
+    fn game_rules_timer_field_shapes_are_decoded_without_inventing_missing_values() {
+        assert_eq!(numeric_field_values(&FieldValue::FloatVector(vec![1.0, 2.0])), vec![1.0, 2.0]);
+        assert_eq!(position_field_values(&FieldValue::Vector3([1.0, 2.0, 3.0])), vec![[1.0, 2.0, 3.0]]);
+        assert_eq!(
+            position_field_values(&FieldValue::FloatVector(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0])),
+            vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+        );
+        assert_eq!(numeric_field_values(&FieldValue::Bool(true)), vec![1.0]);
     }
 
     #[test]
