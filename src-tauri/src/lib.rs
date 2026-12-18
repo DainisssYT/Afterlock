@@ -118,11 +118,13 @@ struct PlayerSample {
     hero_id: Option<i64>,
     x: Option<f32>,
     y: Option<f32>,
+    z: Option<f32>,
     health: Option<i64>,
     max_health: Option<i64>,
     life_state: Option<i64>,
     current_souls: Option<i64>,
     spent_souls: Option<i64>,
+    carrying_urn: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -130,6 +132,26 @@ struct PlayerSnapshot {
     tick: i32,
     time_seconds: f64,
     players: Vec<PlayerSample>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+struct MapObjectSample {
+    entity_index: i32,
+    entity_serial: u32,
+    kind: &'static str,
+    team_num: Option<i64>,
+    x: f32,
+    y: f32,
+    z: f32,
+    health: Option<i64>,
+    max_health: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+struct MapObjectSnapshot {
+    tick: i32,
+    time_seconds: f64,
+    objects: Vec<MapObjectSample>,
 }
 
 #[derive(Debug, Default)]
@@ -154,6 +176,9 @@ struct ReplayPreflightReport {
     field_sample_interval: u64,
     field_sample_count: u64,
     player_snapshots: Vec<PlayerSnapshot>,
+    map_object_snapshots: Vec<MapObjectSnapshot>,
+    urn_tracking_available: bool,
+    map_object_sample_interval_ticks: i32,
     parse_duration_ms: u64,
     notes: String,
 }
@@ -172,11 +197,15 @@ fn format_optional_metadata<T: ToString>(value: Option<T>) -> String {
         .unwrap_or_else(|| "UNKNOWN".to_string())
 }
 
+const PLAYER_SAMPLE_RATE_HZ: f64 = 30.0;
+
 fn sample_interval_ticks(tick_interval_seconds: f64) -> i32 {
     if tick_interval_seconds.is_finite() && tick_interval_seconds > 0.0 {
-        (1.0 / tick_interval_seconds).round().max(1.0) as i32
+        (1.0 / (tick_interval_seconds * PLAYER_SAMPLE_RATE_HZ))
+            .round()
+            .max(1.0) as i32
     } else {
-        64
+        (64.0 / PLAYER_SAMPLE_RATE_HZ).round().max(1.0) as i32
     }
 }
 
@@ -189,6 +218,85 @@ fn has_fields(entity: &boon::Entity, keys: &[Option<u64>; 3]) -> bool {
     keys.iter().all(|key| {
         key.is_some_and(|resolved| entity.fields.contains_key(&resolved))
     })
+}
+
+const MAP_OBJECT_SAMPLE_RATE_HZ: f64 = 10.0;
+
+fn map_object_sample_interval_ticks(tick_interval_seconds: f64) -> i32 {
+    if tick_interval_seconds.is_finite() && tick_interval_seconds > 0.0 {
+        (1.0 / (tick_interval_seconds * MAP_OBJECT_SAMPLE_RATE_HZ))
+            .round()
+            .max(1.0) as i32
+    } else {
+        (64.0 / MAP_OBJECT_SAMPLE_RATE_HZ).round().max(1.0) as i32
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct MapObjectKeys {
+    cell: [Option<u64>; 3],
+    offset: [Option<u64>; 3],
+    team: Option<u64>,
+    health: Option<u64>,
+    max_health: Option<u64>,
+    life_state: Option<u64>,
+}
+
+impl MapObjectKeys {
+    fn resolve(serializer: &boon::Serializer) -> Self {
+        let origin = "CBodyComponent.m_skeletonInstance.m_vecOrigin";
+        Self {
+            cell: std::array::from_fn(|axis| {
+                serializer.resolve_field_key(&format!("{}.m_cell{}", origin, ['X', 'Y', 'Z'][axis]))
+            }),
+            offset: std::array::from_fn(|axis| {
+                serializer.resolve_field_key(&format!("{}.m_vec{}", origin, ['X', 'Y', 'Z'][axis]))
+            }),
+            team: serializer.resolve_field_key("m_iTeamNum"),
+            health: serializer.resolve_field_key("m_iHealth"),
+            max_health: serializer.resolve_field_key("m_iMaxHealth"),
+            life_state: serializer.resolve_field_key("m_lifeState"),
+        }
+    }
+}
+
+fn map_object_kind(class_name: &str) -> Option<&'static str> {
+    match class_name {
+        "CNPC_Trooper" => Some("trooper"),
+        "CNPC_TrooperNeutral" | "CNPC_TrooperNeutralNodeMover" => Some("neutral"),
+        "CNPC_TrooperBoss" => Some("guardian"),
+        "CNPC_Boss_Tier2" => Some("walker"),
+        "CNPC_BarrackBoss" => Some("base_guardian"),
+        "CCitadel_Destroyable_Building" => Some("shrine"),
+        "CNPC_Boss_Tier3" | "CCitadel_Destroyable_Building" => Some("shrine"),
+        "CNPC_Boss_Tier3Core" => Some("patron"),
+        "CNPC_MidBoss" => Some("mid_boss"),
+        "CCitadelItemPickupIdol" => Some("urn"),
+        "CNPC_Neutral_SinnersSacrifice" | "CNPC_Neutral_SinnersSacrifice_Hideout" => Some("sinners_sacrifice"),
+        "CItemCrate" => Some("crate"),
+        "CCitadel_BreakableProp" | "CBreakableProp" | "CBreakable" => Some("breakable"),
+        "CCitadel_Nano_Predatory_Statue" => Some("golden_statue"),
+        "CCitadelItemPickupRejuv" => Some("rejuvenator"),
+        "CCitadel_Pickup_Health" => Some("healing_snack"),
+        "CCitadel_Pickup_SoulBag" => Some("soul_bag"),
+        _ => None,
+    }
+}
+
+fn map_object_is_alive(kind: &str, life_state: Option<i64>, health: Option<i64>, max_health: Option<i64>) -> bool {
+    if life_state.is_some_and(|state| state != 0) {
+        return false;
+    }
+    let has_life_and_health = matches!(kind,
+        "trooper" | "neutral" | "guardian" | "walker" | "base_guardian" |
+        "shrine" | "patron" | "mid_boss" | "sinners_sacrifice");
+    if has_life_and_health
+        && max_health.is_some_and(|maximum| maximum > 0)
+        && health.is_some_and(|current| current <= 0)
+    {
+        return false;
+    }
+    true
 }
 
 #[tauri::command]
@@ -333,10 +441,47 @@ fn inspect_replay_file(
     let mut field_sample_count = 0_u64;
     let mut next_player_sample_tick = 0_i32;
     let mut player_snapshots = Vec::<PlayerSnapshot>::new();
+    let map_object_sample_interval = map_object_sample_interval_ticks(tick_interval_seconds);
+    let mut next_map_object_sample_tick = 0_i32;
+    let mut map_object_keys = BTreeMap::<String, MapObjectKeys>::new();
+    let mut map_object_snapshots = Vec::<MapObjectSnapshot>::new();
+
+    // Identify Urn carriers from the golden-idol modifier, not by guessing from
+    // pickup proximity or disappearance. Boon caches and verifies its current
+    // data catalog. If it is unavailable, normal replay parsing still proceeds.
+    let initial_context = parser.parse_init()
+        .map_err(|error| format!("Could not initialise replay state: {error}"))?;
+    let stat_catalog_dir = boon::data::catalog_dir(None).ok();
+    let stat_catalog = stat_catalog_dir.as_deref()
+        .and_then(|directory| boon::hero_stats::StatCatalog::from_directory(directory).ok());
+    let mut modifier_state = stat_catalog.as_ref()
+        .map(|catalog| boon::EffectiveModifierState::with_catalog(catalog));
+    let mut urn_state = stat_catalog.as_ref()
+        .and_then(|catalog| boon::urn::UrnState::with_catalog(catalog).ok());
+    let urn_tracking_available = urn_state.is_some();
+    let modifier_clock = boon::ModifierClock::resolve(&initial_context);
+    if let Some(state) = modifier_state.as_mut() {
+        state.rebuild(&initial_context, modifier_clock.game_time(&initial_context));
+    }
+    let mut carrier_pawns = HashSet::<u32>::new();
 
     parser.run_to_end(|context| {
         snapshots_scanned += 1;
         let mut current_counts = BTreeMap::<String, usize>::new();
+
+        let game_time = modifier_clock.game_time(context);
+        let modifier_changes = modifier_state.as_mut()
+            .map(|state| state.update(context, game_time))
+            .unwrap_or_default();
+        if let Some(state) = urn_state.as_mut() {
+            for change in state.update(&modifier_changes, game_time, false) {
+                if change.kind == boon::urn::UrnEventKind::PickedUp {
+                    carrier_pawns.insert(change.parent);
+                } else {
+                    carrier_pawns.remove(&change.parent);
+                }
+            }
+        }
 
         if !player_keys_resolved {
             if let Some(serializer) = context.serializers().get(PLAYER_CONTROLLER_CLASS) {
@@ -443,6 +588,9 @@ fn inspect_replay_file(
                     continue;
                 }
 
+                let pawn_handle = controller.get_handle(controller_hero_pawn_key)
+                    .or_else(|| controller.get_handle(controller_pawn_key));
+                let carrying_urn = pawn_handle.is_some_and(|handle| carrier_pawns.contains(&handle));
                 let pawn = controller
                     .get_handle(controller_hero_pawn_key)
                     .and_then(|handle| context.entities().get_by_handle(handle))
@@ -463,12 +611,12 @@ fn inspect_replay_file(
                     if has_fields(player_pawn, &pawn_cell_keys)
                         && has_fields(player_pawn, &pawn_offset_keys)
                     {
-                        let [x, y, _z] = boon::world_position(
+                        let [x, y, z] = boon::world_position(
                             player_pawn,
                             pawn_cell_keys,
                             pawn_offset_keys,
                         );
-                        Some((x, y))
+                        Some((x, y, z))
                     } else {
                         None
                     }
@@ -482,13 +630,15 @@ fn inspect_replay_file(
                     slot,
                     team_num,
                     hero_id: optional_i64(controller, controller_hero_id_key),
-                    x: position.map(|xy| xy.0),
-                    y: position.map(|xy| xy.1),
+                    x: position.map(|xyz| xyz.0),
+                    y: position.map(|xyz| xyz.1),
+                    z: position.map(|xyz| xyz.2),
                     health: pawn.and_then(|p| optional_i64(p, pawn_health_key)),
                     max_health: pawn.and_then(|p| optional_i64(p, pawn_max_health_key)),
                     life_state: pawn.and_then(|p| optional_i64(p, pawn_life_state_key)),
                     current_souls: pawn.and_then(|p| optional_i64(p, pawn_current_souls_key)),
                     spent_souls: pawn.and_then(|p| optional_i64(p, pawn_spent_souls_key)),
+                    carrying_urn,
                 });
             }
 
@@ -504,6 +654,57 @@ fn inspect_replay_file(
             while next_player_sample_tick <= tick {
                 next_player_sample_tick =
                     next_player_sample_tick.saturating_add(player_sample_interval.max(1));
+            }
+        }
+
+        if tick >= next_map_object_sample_tick {
+            let mut objects = Vec::<MapObjectSample>::new();
+            for (_, entity) in context.entities().iter() {
+                if !entity.active {
+                    continue;
+                }
+                let class_name = entity.class_name.as_ref();
+                let Some(kind) = map_object_kind(class_name) else {
+                    continue;
+                };
+                let keys = map_object_keys.entry(class_name.to_string()).or_insert_with(|| {
+                    context.serializers().get(class_name)
+                        .map(MapObjectKeys::resolve)
+                        .unwrap_or_default()
+                });
+                if !has_fields(entity, &keys.cell) || !has_fields(entity, &keys.offset) {
+                    continue;
+                }
+                let [x, y, z] = boon::world_position(entity, keys.cell, keys.offset);
+                if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                    continue;
+                }
+                let health = optional_i64(entity, keys.health);
+                let max_health = optional_i64(entity, keys.max_health);
+                if !map_object_is_alive(kind, optional_i64(entity, keys.life_state), health, max_health) {
+                    continue;
+                }
+                objects.push(MapObjectSample {
+                    entity_index: entity.index,
+                    entity_serial: entity.serial,
+                    kind,
+                    team_num: optional_i64(entity, keys.team),
+                    x,
+                    y,
+                    z,
+                    health,
+                    max_health,
+                });
+            }
+            objects.sort_by_key(|object| (object.kind, object.entity_index, object.entity_serial));
+            map_object_snapshots.push(MapObjectSnapshot {
+                tick,
+                time_seconds: f64::from(tick) * tick_interval_seconds,
+                objects,
+            });
+            while next_map_object_sample_tick <= tick {
+                next_map_object_sample_tick = next_map_object_sample_tick
+                    .saturating_add(map_object_sample_interval.max(1));
             }
         }
 
@@ -567,9 +768,14 @@ fn inspect_replay_file(
         field_sample_interval: FIELD_SAMPLE_INTERVAL,
         field_sample_count,
         player_snapshots,
+        map_object_snapshots,
+        urn_tracking_available,
+        map_object_sample_interval_ticks: map_object_sample_interval,
         parse_duration_ms,
-        notes: "This is a local parser inspection report. It returns anonymous player-slot samples                 with candidate hero/team/position/health/life-state/currency values so they can be                 checked against the in-game replay. It never reads or returns player names or Steam IDs.                 The snapshots are diagnostic evidence, not an approved permanent gameplay data schema.                 A field must be compared with the game before it is treated as supported."
-            .to_string(),
+        notes: format!(
+            "This is a local parser inspection report. Player samples use anonymous slots and never include names or Steam IDs. Dynamic map samples include observed troopers, objectives, Urn pickups, Sinner's Sacrifice machines, pickups and breakables at approximately 10 Hz. Static props and interactables are loaded from versioned map assets. Urn carrier state is tracked from the golden-idol modifier catalog (available: {}). PVS-inactive entities are not treated as destroyed.",
+            urn_tracking_available
+        ),
     })
 }
 
@@ -583,6 +789,43 @@ mod tests {
         assert_eq!(format_optional_metadata(Some(10932)), "10932");
         assert_eq!(format_optional_metadata::<String>(None), "UNKNOWN");
         assert_eq!(format_optional_metadata(Some("   ")), "UNKNOWN");
+    }
+
+    #[test]
+    fn map_object_sample_interval_targets_ten_samples_per_second() {
+        assert_eq!(map_object_sample_interval_ticks(1.0 / 64.0), 6);
+        assert_eq!(map_object_sample_interval_ticks(1.0 / 30.0), 3);
+        assert_eq!(map_object_sample_interval_ticks(1.0 / 60.0), 6);
+        assert_eq!(map_object_sample_interval_ticks(1.0 / 128.0), 13);
+    }
+
+    #[test]
+    fn map_object_classes_cover_requested_live_entities() {
+        for (class_name, expected) in [
+            ("CNPC_Trooper", "trooper"),
+            ("CNPC_TrooperBoss", "guardian"),
+            ("CNPC_Boss_Tier2", "walker"),
+            ("CCitadel_Destroyable_Building", "shrine"),
+            ("CNPC_Boss_Tier3", "shrine"),
+            ("CNPC_Boss_Tier3Core", "patron"),
+            ("CItemCrate", "crate"),
+            ("CCitadel_BreakableProp", "breakable"),
+            ("CBreakableProp", "breakable"),
+            ("CBreakable", "breakable"),
+            ("CCitadel_Nano_Predatory_Statue", "golden_statue"),
+            ("CCitadelItemPickupIdol", "urn"),
+            ("CNPC_Neutral_SinnersSacrifice", "sinners_sacrifice"),
+        ] {
+            assert_eq!(map_object_kind(class_name), Some(expected));
+        }
+    }
+
+    #[test]
+    fn dead_or_life_state_entities_are_not_plotted_as_live_units() {
+        assert!(!map_object_is_alive("trooper", Some(1), Some(100), Some(100)));
+        assert!(!map_object_is_alive("guardian", Some(0), Some(0), Some(100)));
+        assert!(map_object_is_alive("guardian", Some(0), Some(20), Some(100)));
+        assert!(map_object_is_alive("breakable", None, None, None));
     }
 
     #[test]
@@ -685,15 +928,16 @@ mod tests {
     }
 
     #[test]
-    fn player_sample_interval_tracks_demo_tick_rate() {
-        assert_eq!(sample_interval_ticks(1.0 / 64.0), 64);
-        assert_eq!(sample_interval_ticks(1.0 / 30.0), 30);
-        assert_eq!(sample_interval_ticks(1.0 / 60.5), 61);
+    fn player_sample_interval_targets_thirty_samples_per_second() {
+        assert_eq!(sample_interval_ticks(1.0 / 64.0), 2);
+        assert_eq!(sample_interval_ticks(1.0 / 30.0), 1);
+        assert_eq!(sample_interval_ticks(1.0 / 60.0), 2);
+        assert_eq!(sample_interval_ticks(1.0 / 128.0), 4);
         assert_eq!(sample_interval_ticks(2.0), 1);
-        assert_eq!(sample_interval_ticks(0.0), 64);
-        assert_eq!(sample_interval_ticks(-0.1), 64);
-        assert_eq!(sample_interval_ticks(f64::NAN), 64);
-        assert_eq!(sample_interval_ticks(f64::INFINITY), 64);
+        assert_eq!(sample_interval_ticks(0.0), 2);
+        assert_eq!(sample_interval_ticks(-0.1), 2);
+        assert_eq!(sample_interval_ticks(f64::NAN), 2);
+        assert_eq!(sample_interval_ticks(f64::INFINITY), 2);
     }
 
     #[test]

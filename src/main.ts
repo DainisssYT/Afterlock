@@ -9,7 +9,7 @@ import infoIcon from "../assets/icons/tabler/info-circle.svg?url";
 import routeIcon from "../assets/icons/tabler/route.svg?url";
 import { fitImageContain, projectWorldPosition, worldToMapFraction } from "./map-geometry.js";
 import { buildMapEndpointUrl, getTrustedMapImageUrl, isCurrentMapLoad } from "./map-assets.js";
-import { advanceReplayTime, findSnapshotIndexAtOrBefore, interpolatePlayerPositions } from "./replay-playback.js";
+import { advanceReplayTime, findSnapshotIndexAtOrBefore, interpolateMapObjects, interpolatePlayerPositions } from "./replay-playback.js";
 
 interface CountRow {
   name: string;
@@ -39,17 +39,85 @@ interface PlayerSample {
   hero_id: number | null;
   x: number | null;
   y: number | null;
+  z: number | null;
   health: number | null;
   max_health: number | null;
   life_state: number | null;
   current_souls: number | null;
   spent_souls: number | null;
+  carrying_urn: boolean;
 }
 
 interface PlayerSnapshot {
   tick: number;
   time_seconds: number;
   players: PlayerSample[];
+}
+
+interface MapObjectSample {
+  entity_index: number;
+  entity_serial: number;
+  kind: string;
+  team_num: number | null;
+  x: number;
+  y: number;
+  z: number;
+  health: number | null;
+  max_health: number | null;
+}
+
+interface MapObjectSnapshot {
+  tick: number;
+  time_seconds: number;
+  objects: MapObjectSample[];
+}
+
+interface StaticMapEntity {
+  position: [number, number, number];
+  kind?: string | null;
+  team?: number | null;
+  target?: [number, number, number] | null;
+}
+
+interface DeadlockMapEntities {
+  base_sentries?: StaticMapEntity[] | null;
+  bells?: StaticMapEntity[] | null;
+  bounce_pads?: StaticMapEntity[] | null;
+  bridge_buffs?: StaticMapEntity[] | null;
+  climb_ropes?: StaticMapEntity[] | null;
+  cosmic_veils?: StaticMapEntity[] | null;
+  crates?: StaticMapEntity[] | null;
+  golden_statues?: StaticMapEntity[] | null;
+  healing_snacks?: StaticMapEntity[] | null;
+  shops?: StaticMapEntity[] | null;
+  soul_urn_pads?: StaticMapEntity[] | null;
+  soul_urn_spawns?: StaticMapEntity[] | null;
+  steam_vents?: StaticMapEntity[] | null;
+  teleporters?: StaticMapEntity[] | null;
+  tough_crates?: StaticMapEntity[] | null;
+  unstable_rifts?: StaticMapEntity[] | null;
+}
+
+interface StaticMapMarker {
+  kind: string;
+  x: number;
+  y: number;
+  z: number;
+  team: number | null;
+}
+
+interface StaticNeutralCamp {
+  name: string;
+  kind: string;
+  position: [number, number, number];
+  left_relative: number;
+  top_relative: number;
+  icon: string;
+}
+
+interface StaticObjectivePosition {
+  left_relative: number;
+  top_relative: number;
 }
 
 interface ReplayPreflightReport {
@@ -64,6 +132,9 @@ interface ReplayPreflightReport {
   entity_fields: EntityFieldRow[];
   event_fields: EventFieldRow[];
   player_snapshots: PlayerSnapshot[];
+  map_object_snapshots: MapObjectSnapshot[];
+  urn_tracking_available: boolean;
+  map_object_sample_interval_ticks: number;
   tick_interval_seconds: number;
   field_sample_interval: number;
   field_sample_count: number;
@@ -79,6 +150,9 @@ interface ReplayProgress {
 
 interface DeadlockMapResponse {
   radius: number;
+  entities?: DeadlockMapEntities | null;
+  neutral_camps?: StaticNeutralCamp[] | null;
+  objective_positions?: Record<string, StaticObjectivePosition> | null;
   images: {
     minimap?: string;
     mid?: string;
@@ -158,6 +232,19 @@ const PLAYER_COLOURS = [
 
 let isBusy = false;
 let currentPlayerSnapshots: PlayerSnapshot[] = [];
+let currentMapObjectSnapshots: MapObjectSnapshot[] = [];
+let currentStaticMapMarkers: StaticMapMarker[] = [];
+let currentStaticObjectiveMarkers: Array<{ kind: string; x: number; y: number; team: number | null }> = [];
+let staticMapEntityDataAvailable = false;
+let urnTrackingAvailable = false;
+let mapLayerVisibility = {
+  props: true,
+  troopers: true,
+  objectives: true,
+  urn: true,
+  sinners: true,
+  interactables: true,
+};
 let currentSnapshotIndex = 0;
 let mapTeamOrder: number[] = [];
 let currentReplayMapName = "";
@@ -174,6 +261,11 @@ let lastPlaybackFrameMs: number | undefined;
 let playbackElapsedSeconds = 0;
 let playbackSpeed = 1;
 let replayTickIntervalSeconds = 1 / 64;
+let playerTrailCanvas: HTMLCanvasElement | null = null;
+let playerTrailContext: CanvasRenderingContext2D | null = null;
+let playerTrailCacheIndex = -1;
+let playerTrailCacheKey = "";
+let playerTrailLastPoints = new Map<number, { x: number; y: number; time: number }>();
 let toastTimeout: number | undefined;
 
 function setStatus(message: string): void {
@@ -205,7 +297,7 @@ function showBusy(fileName: string): void {
   results.hidden = true;
   analysisState.hidden = false;
   byId<HTMLHeadingElement>("analysis-title").textContent = `Inspecting ${fileName}`;
-  analysisProgress.textContent = "Reading replay metadata, events and one-second player snapshots…";
+  analysisProgress.textContent = "Reading replay metadata and preloading player positions at up to 30 samples per second…";
   matchContext.textContent = "ANALYSING REPLAY";
   clearButton.disabled = true;
   setStatus("The replay is being inspected locally. Anonymous player samples stay on this computer.");
@@ -385,8 +477,273 @@ function renderPlayerMapLegend(): void {
     empty.textContent = "No player slots detected";
     playerMapLegend.append(empty);
   }
+
+  const objectLegend = [
+    { symbol: "■", label: "Wood box / box", colour: "#ad835b" },
+    { symbol: "▦", label: "Metal box", colour: "#aebac4" },
+    { symbol: "◆", label: "Golden statue", colour: "#f0c64c" },
+    { symbol: "●", label: "Trooper", colour: "#55C0D5" },
+    { symbol: "G", label: "Guardian", colour: "#55C0D5" },
+    { symbol: "W", label: "Walker", colour: "#E87569" },
+    { symbol: "C", label: "Neutral camp", colour: "#e7b95b" },
+    { symbol: "S", label: "Shrine · Team A", colour: "#55C0D5" },
+    { symbol: "S", label: "Shrine · Team B", colour: "#E87569" },
+    { symbol: "U", label: "Urn / carrier", colour: "#ffda65" },
+    { symbol: "SS", label: "Sinner's Sacrifice", colour: "#b28be8" },
+  ];
+  for (const item of objectLegend) {
+    const entry = document.createElement("span");
+    entry.className = "player-map-legend-entry map-object-legend-entry";
+    const symbol = document.createElement("strong");
+    symbol.textContent = item.symbol;
+    symbol.style.color = item.colour;
+    const label = document.createElement("small");
+    label.textContent = item.label;
+    entry.append(symbol, label);
+    playerMapLegend.append(entry);
+  }
 }
 
+
+function collectStaticObjectiveMarkers(
+  positions: Record<string, StaticObjectivePosition> | null | undefined,
+): Array<{ kind: string; x: number; y: number; team: number | null }> {
+  if (!positions) return [];
+  const markers: Array<{ kind: string; x: number; y: number; team: number | null }> = [];
+  for (const [key, position] of Object.entries(positions)) {
+    if (!Number.isFinite(position?.left_relative) || !Number.isFinite(position?.top_relative)) continue;
+    const name = key.toLowerCase();
+    const tier = name.match(/tier([123])/);
+    const kind = name.includes("patron") || name.includes("core") ? "patron"
+      : name.includes("mid_boss") || name.includes("midboss") ? "mid_boss"
+      : name.includes("shrine") || tier?.[1] === "3" ? "shrine"
+      : name.includes("walker") || tier?.[1] === "2" ? "walker"
+      : name.includes("guardian") || tier?.[1] === "1" ? "guardian"
+      : "objective";
+    const teamMatch = name.match(/team([0-9]+)/);
+    markers.push({
+      kind,
+      x: position.left_relative,
+      y: position.top_relative,
+      team: teamMatch ? Number(teamMatch[1]) : null,
+    });
+  }
+  return markers;
+}
+
+function collectStaticMapMarkers(
+  entities: DeadlockMapEntities | null | undefined,
+  neutralCamps: StaticNeutralCamp[] | null | undefined,
+): StaticMapMarker[] {
+  const markers: StaticMapMarker[] = [];
+  const mapEntities = entities ?? {};
+  const categories: Array<[keyof DeadlockMapEntities, string]> = [
+    ["crates", "wooden_crate"],
+    ["tough_crates", "metal_crate"],
+    ["golden_statues", "golden_statue"],
+    ["soul_urn_pads", "urn_pad"],
+    ["soul_urn_spawns", "urn_spawn"],
+    ["healing_snacks", "healing_snack"],
+    ["shops", "shop"],
+    ["base_sentries", "base_sentry"],
+    ["bells", "bell"],
+    ["bounce_pads", "bounce_pad"],
+    ["bridge_buffs", "bridge_buff"],
+    ["climb_ropes", "climb_rope"],
+    ["cosmic_veils", "cosmic_veil"],
+    ["steam_vents", "steam_vent"],
+    ["teleporters", "teleporter"],
+    ["unstable_rifts", "unstable_rift"],
+  ];
+
+  for (const [category, kind] of categories) {
+    const entries = mapEntities[category];
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      const position = entry?.position;
+      if (!Array.isArray(position) || position.length < 2 ||
+          !Number.isFinite(position[0]) || !Number.isFinite(position[1])) continue;
+      markers.push({
+        kind,
+        x: position[0],
+        y: position[1],
+        z: Number.isFinite(position[2]) ? position[2] : 0,
+        team: Number.isFinite(entry.team) ? entry.team as number : null,
+      });
+    }
+  }
+  for (const camp of neutralCamps ?? []) {
+    const position = camp?.position;
+    if (!Array.isArray(position) || position.length < 2 ||
+        !Number.isFinite(position[0]) || !Number.isFinite(position[1])) continue;
+    markers.push({
+      kind: camp.kind?.toLowerCase() === "casino" ? "sinners_sacrifice" : "neutral_camp",
+      x: position[0],
+      y: position[1],
+      z: Number.isFinite(position[2]) ? position[2] : 0,
+      team: null,
+    });
+  }
+  return markers;
+}
+
+function isMapLayerEnabled(kind: string): boolean {
+  if (["wooden_crate", "metal_crate", "crate", "golden_statue", "breakable", "healing_snack", "soul_bag", "rejuvenator"].includes(kind)) {
+    return mapLayerVisibility.props;
+  }
+  if (kind === "trooper" || kind === "neutral" || kind === "neutral_camp") return mapLayerVisibility.troopers;
+  if (["guardian", "walker", "base_guardian", "shrine", "patron", "mid_boss"].includes(kind)) {
+    return mapLayerVisibility.objectives;
+  }
+  if (["urn", "urn_pad", "urn_spawn"].includes(kind)) return mapLayerVisibility.urn;
+  if (kind === "sinners_sacrifice") return mapLayerVisibility.sinners;
+  return mapLayerVisibility.interactables;
+}
+
+function getMapTeamColour(team: number | null): string {
+  if (team === 2 || team === 0) return "#55C0D5";
+  if (team === 3 || team === 1) return "#E87569";
+  return "#E2B75F";
+}
+
+function getMapObjectsAtTime(timeSeconds: number): MapObjectSample[] {
+  return interpolateMapObjects(currentMapObjectSnapshots, timeSeconds);
+}
+
+function drawMapSymbol(
+  context: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  kind: string,
+  colour: string,
+): void {
+  context.save();
+  context.translate(x, y);
+  context.fillStyle = colour;
+  context.strokeStyle = "#101820";
+  context.lineWidth = 1.4;
+
+  if (kind === "wooden_crate" || kind === "metal_crate" || kind === "crate" || kind === "breakable") {
+    const size = kind === "metal_crate" ? 5.2 : 4.7;
+    context.fillRect(-size, -size, size * 2, size * 2);
+    context.strokeRect(-size, -size, size * 2, size * 2);
+    if (kind === "metal_crate") {
+      context.strokeStyle = "rgba(255,255,255,0.7)";
+      context.beginPath();
+      context.moveTo(-3, -3); context.lineTo(3, 3);
+      context.moveTo(3, -3); context.lineTo(-3, 3);
+      context.stroke();
+    }
+  } else if (kind === "golden_statue") {
+    context.rotate(Math.PI / 4);
+    context.fillRect(-5, -5, 10, 10);
+    context.strokeRect(-5, -5, 10, 10);
+    context.rotate(-Math.PI / 4);
+    context.fillStyle = "#fff2b0";
+    context.fillRect(-1, -3, 2, 6);
+  } else if (kind === "trooper" || kind === "neutral") {
+    context.beginPath();
+    context.arc(0, 0, kind === "trooper" ? 3.2 : 2.7, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
+  } else {
+    const labels: Record<string, string> = {
+      guardian: "G", walker: "W", base_guardian: "BG", shrine: "S",
+      patron: "P", mid_boss: "MB", objective: "O", urn: "U", sinners_sacrifice: "SS",
+      crate: "BOX",
+      neutral_camp: "C",
+      urn_pad: "UP", urn_spawn: "U", rejuvenator: "R", healing_snack: "+",
+      soul_bag: "$", shop: "SH", base_sentry: "BS", bell: "B",
+      bounce_pad: "↗", bridge_buff: "BB", climb_rope: "CR",
+      cosmic_veil: "CV", steam_vent: "V", teleporter: "T", unstable_rift: "R",
+    };
+    const label = labels[kind] ?? "?";
+    const radius = label.length > 1 ? 9 : 7.5;
+    context.beginPath();
+    context.arc(0, 0, radius, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
+    context.fillStyle = "#101820";
+    context.font = "800 7px Inter, sans-serif";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText(label, 0, 0.5);
+  }
+  context.restore();
+}
+
+function drawMapObjects(
+  context: CanvasRenderingContext2D,
+  project: (x: number, y: number) => { x: number; y: number } | null,
+  timeSeconds: number,
+  viewport: { x: number; y: number; width: number; height: number },
+): number {
+  let drawn = 0;
+  for (const marker of currentStaticMapMarkers) {
+    if (!isMapLayerEnabled(marker.kind)) continue;
+    const point = project(marker.x, marker.y);
+    if (!point) continue;
+    const colour = marker.kind === "wooden_crate" || marker.kind === "crate" ? "#ad835b"
+      : marker.kind === "metal_crate" ? "#aebac4"
+      : marker.kind === "golden_statue" ? "#f0c64c"
+      : marker.kind.startsWith("urn_") ? "#f3c65a"
+      : marker.kind === "sinners_sacrifice" ? "#b28be8"
+      : getMapTeamColour(marker.team);
+    drawMapSymbol(context, point.x, point.y, marker.kind, colour);
+    drawn += 1;
+  }
+
+  for (const marker of currentStaticObjectiveMarkers) {
+    if (!mapLayerVisibility.objectives) continue;
+    const point = {
+      x: viewport.x + marker.x * viewport.width,
+      y: viewport.y + marker.y * viewport.height,
+    };
+    context.save();
+    context.globalAlpha = 0.52;
+    drawMapSymbol(context, point.x, point.y, marker.kind, getMapTeamColour(marker.team));
+    context.restore();
+    drawn += 1;
+  }
+
+  const dynamic = getMapObjectsAtTime(timeSeconds);
+  for (const object of dynamic) {
+    if (!isMapLayerEnabled(object.kind)) continue;
+    const point = project(object.x, object.y);
+    if (!point) continue;
+    let colour = getMapTeamColour(object.team_num);
+    if (object.kind === "crate" || object.kind === "breakable") {
+      colour = "#ad835b";
+    } else if (object.kind === "golden_statue") {
+      colour = "#f0c64c";
+    } else if (object.kind === "guardian" || object.kind === "walker" ||
+        object.kind === "base_guardian" || object.kind === "shrine") {
+      colour = getMapTeamColour(object.team_num);
+    } else if (object.kind === "neutral" || object.kind === "mid_boss") {
+      colour = "#e7b95b";
+    } else if (object.kind === "urn") {
+      colour = "#ffda65";
+    } else if (object.kind === "sinners_sacrifice") {
+      colour = "#b28be8";
+    } else if (object.kind === "trooper") {
+      colour = getMapTeamColour(object.team_num);
+    }
+    drawMapSymbol(context, point.x, point.y, object.kind, colour);
+    drawn += 1;
+  }
+  return drawn;
+}
+
+function describeLoadedMapAssets(versionLabel: string): string {
+  const objectiveStatus = currentStaticObjectiveMarkers.length.toLocaleString() + " static objective locations";
+  const interactableStatus = staticMapEntityDataAvailable
+    ? currentStaticMapMarkers.length.toLocaleString() + " static interactable/camp locations"
+    : "static interactable positions unavailable in this asset build";
+  const urnStatus = urnTrackingAvailable ? "Urn carrier tracking available" : "Urn carrier tracking unavailable (Boon data catalog missing)";
+  return "Deadlock game-file map assets v" + versionLabel +
+    " via Deadlock API. Player X/Y uses the game's world-to-minimap transform; the replay build is shown separately. " +
+    objectiveStatus + "; " + interactableStatus + ". " + urnStatus + ".";
+}
 
 async function fetchJson<T>(url: string): Promise<T> {
   const response = await fetch(url, { headers: { Accept: "application/json" } });
@@ -449,9 +806,8 @@ async function loadDeadlockMapAssets(): Promise<void> {
     mapLoadMessage.hidden = true;
     mapPreviewBadge.textContent = "TOP-DOWN GAME MAP";
     const versionLabel = deadlockMapAssetVersion === null ? "latest" : String(deadlockMapAssetVersion);
-    mapSourceText.textContent = "Deadlock game-file map assets v" + versionLabel +
-      " via Deadlock API. Player X/Y uses the game's minimap transform; the replay build is shown separately.";
-    renderPlayerMap(currentSnapshotIndex);
+    mapSourceText.textContent = describeLoadedMapAssets(versionLabel);
+    renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
     return;
   }
   if (deadlockMapAssetsPromise) return deadlockMapAssetsPromise;
@@ -484,6 +840,9 @@ async function loadDeadlockMapAssets(): Promise<void> {
     }
 
     const images = data.images;
+    staticMapEntityDataAvailable = data.entities !== null && data.entities !== undefined;
+    currentStaticMapMarkers = collectStaticMapMarkers(data.entities, data.neutral_camps);
+    currentStaticObjectiveMarkers = collectStaticObjectiveMarkers(data.objective_positions);
     const baseUrl = getTrustedMapImageUrl(images?.mid) ?? getTrustedMapImageUrl(images?.minimap);
     if (!baseUrl) throw new Error("The map service did not provide a trusted top-down map layer.");
 
@@ -520,15 +879,119 @@ async function loadDeadlockMapAssets(): Promise<void> {
     mapLoadMessage.hidden = true;
     mapPreviewBadge.textContent = "TOP-DOWN GAME MAP";
     const versionLabel = clientVersion === null ? "latest" : String(clientVersion);
-    mapSourceText.textContent = "Deadlock game-file map assets v" + versionLabel +
-      " via Deadlock API. Player X/Y uses the game's minimap transform; the replay build is shown separately.";
-    renderPlayerMap(currentSnapshotIndex);
+    mapSourceText.textContent = describeLoadedMapAssets(versionLabel);
+    renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
   })().catch((error: unknown) => {
     if (isCurrentMapLoad(loadGeneration, mapLoadGeneration)) showMapLoadError(error);
   }).finally(() => {
     if (isCurrentMapLoad(loadGeneration, mapLoadGeneration)) deadlockMapAssetsPromise = null;
   });
   return deadlockMapAssetsPromise;
+}
+
+function invalidatePlayerTrailCache(): void {
+  playerTrailCacheIndex = -1;
+  playerTrailCacheKey = "";
+  playerTrailLastPoints.clear();
+  if (playerTrailContext && playerTrailCanvas) {
+    playerTrailContext.clearRect(0, 0, playerTrailCanvas.width, playerTrailCanvas.height);
+  }
+}
+
+function updatePlayerTrailCache(
+  index: number,
+  canvasWidth: number,
+  canvasHeight: number,
+  pixelRatio: number,
+  viewport: { x: number; y: number; width: number; height: number },
+): HTMLCanvasElement | null {
+  if (!playerTrailCanvas) {
+    playerTrailCanvas = document.createElement("canvas");
+    playerTrailContext = playerTrailCanvas.getContext("2d");
+  }
+  const trailContext = playerTrailContext;
+  if (!trailContext || !playerTrailCanvas) return null;
+
+  const pixelWidth = Math.round(canvasWidth * pixelRatio);
+  const pixelHeight = Math.round(canvasHeight * pixelRatio);
+  const cacheKey = [
+    pixelWidth, pixelHeight, pixelRatio,
+    viewport.x, viewport.y, viewport.width, viewport.height,
+  ].join(":");
+  if (cacheKey !== playerTrailCacheKey) {
+    playerTrailCanvas.width = pixelWidth;
+    playerTrailCanvas.height = pixelHeight;
+    playerTrailCacheKey = cacheKey;
+    playerTrailCacheIndex = -1;
+    playerTrailLastPoints.clear();
+  }
+
+  if (index < playerTrailCacheIndex) {
+    trailContext.clearRect(0, 0, pixelWidth, pixelHeight);
+    playerTrailCacheIndex = -1;
+    playerTrailLastPoints.clear();
+  }
+
+  if (index <= playerTrailCacheIndex) return playerTrailCanvas;
+
+  trailContext.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  trailContext.save();
+  trailContext.beginPath();
+  trailContext.rect(viewport.x, viewport.y, viewport.width, viewport.height);
+  trailContext.clip();
+
+  for (let snapshotIndex = playerTrailCacheIndex + 1;
+    snapshotIndex <= index && snapshotIndex < currentPlayerSnapshots.length;
+    snapshotIndex += 1) {
+    const sample = currentPlayerSnapshots[snapshotIndex];
+    const seenSlots = new Set<number>();
+
+    for (const player of sample.players) {
+      seenSlots.add(player.slot);
+      if (!hasWorldPosition(player)) {
+        playerTrailLastPoints.delete(player.slot);
+        continue;
+      }
+
+      const point = projectWorldPosition(
+        player.x as number,
+        player.y as number,
+        deadlockMapRadius,
+        viewport,
+      );
+      if (!point) {
+        playerTrailLastPoints.delete(player.slot);
+        continue;
+      }
+
+      const previous = playerTrailLastPoints.get(player.slot);
+      if (previous && sample.time_seconds - previous.time <= 3.5) {
+        trailContext.beginPath();
+        trailContext.strokeStyle = PLAYER_COLOURS[player.slot % PLAYER_COLOURS.length];
+        trailContext.globalAlpha = 0.38;
+        trailContext.lineWidth = 2.2;
+        trailContext.lineCap = "round";
+        trailContext.lineJoin = "round";
+        trailContext.moveTo(previous.x, previous.y);
+        trailContext.lineTo(point.x, point.y);
+        trailContext.stroke();
+      }
+      playerTrailLastPoints.set(player.slot, {
+        x: point.x,
+        y: point.y,
+        time: sample.time_seconds,
+      });
+    }
+
+    for (const slot of playerTrailLastPoints.keys()) {
+      if (!seenSlots.has(slot)) playerTrailLastPoints.delete(slot);
+    }
+  }
+
+  trailContext.restore();
+  trailContext.globalAlpha = 1;
+  playerTrailCacheIndex = Math.min(index, currentPlayerSnapshots.length - 1);
+  return playerTrailCanvas;
 }
 
 function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[index]?.time_seconds ?? 0): void {
@@ -558,45 +1021,24 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
   const visiblePlayers = snapshot
     ? displayedPlayers.filter((player) => hasWorldPosition(player) && project(player.x as number, player.y as number) !== null)
     : [];
-  mapPositionCount.textContent = visiblePlayers.length + " / 12 positions";
 
   context.save();
   context.beginPath();
   context.rect(viewport.x, viewport.y, viewport.width, viewport.height);
   context.clip();
 
-  const trails = new Map<number, Array<{ x: number; y: number; time: number }>>();
-  for (let snapshotIndex = 0; snapshotIndex <= index; snapshotIndex += 1) {
-    const sample = currentPlayerSnapshots[snapshotIndex];
-    for (const player of sample.players) {
-      if (!hasWorldPosition(player) || !project(player.x as number, player.y as number)) continue;
-      const trail = trails.get(player.slot) ?? [];
-      trail.push({ x: player.x as number, y: player.y as number, time: sample.time_seconds });
-      trails.set(player.slot, trail);
-    }
-  }
+  const trailCanvas = updatePlayerTrailCache(
+    index,
+    rect.width,
+    rect.height,
+    pixelRatio,
+    viewport,
+  );
+  if (trailCanvas) context.drawImage(trailCanvas, 0, 0, rect.width, rect.height);
 
-  for (const [slot, points] of trails) {
-    if (points.length < 2) continue;
-    context.strokeStyle = PLAYER_COLOURS[slot % PLAYER_COLOURS.length];
-    context.globalAlpha = 0.38;
-    context.lineWidth = 2.2;
-    context.lineCap = "round";
-    context.lineJoin = "round";
-    context.beginPath();
-    let penDown = false;
-    let previousTime = 0;
-    for (const point of points) {
-      const projected = project(point.x, point.y);
-      if (!projected) { penDown = false; continue; }
-      if (!penDown || point.time - previousTime > 3.5) context.moveTo(projected.x, projected.y);
-      else context.lineTo(projected.x, projected.y);
-      penDown = true;
-      previousTime = point.time;
-    }
-    context.stroke();
-    context.globalAlpha = 1;
-  }
+  const visibleMapObjectCount = drawMapObjects(context, project, timeSeconds, viewport);
+  mapPositionCount.textContent = visiblePlayers.length + " / 12 players · " +
+    visibleMapObjectCount.toLocaleString() + " objects";
 
   const currentPlayers = snapshot
     ? displayedPlayers.filter((player) =>
@@ -613,6 +1055,23 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
     const shape = teamShape(player.team_num);
     context.save();
     context.translate(point.x, point.y);
+    if (player.carrying_urn) {
+      context.save();
+      context.strokeStyle = "#ffda65";
+      context.lineWidth = 2.2;
+      context.shadowColor = "#ffda65";
+      context.shadowBlur = 10;
+      context.beginPath();
+      context.arc(0, 0, 12.5, 0, Math.PI * 2);
+      context.stroke();
+      context.shadowBlur = 0;
+      context.fillStyle = "#ffda65";
+      context.font = "900 8px Inter, sans-serif";
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.fillText("U", 0, -16);
+      context.restore();
+    }
     context.shadowColor = colour;
     context.shadowBlur = 12;
     context.fillStyle = colour;
@@ -718,7 +1177,7 @@ function advancePlaybackFrame(nowMs: number): void {
   const nextIndex = Math.max(currentSnapshotIndex, targetIndex);
 
   if (nextIndex !== currentSnapshotIndex) {
-    renderPlayerSnapshot(nextIndex, true);
+    renderPlayerSnapshot(nextIndex, true, false);
   }
 
   renderPlayerMap(nextIndex, playbackElapsedSeconds);
@@ -747,7 +1206,7 @@ function startPlayback(): void {
   playbackFrameHandle = window.requestAnimationFrame(advancePlaybackFrame);
 }
 
-function renderPlayerSnapshot(index: number, keepPlaybackClock = false): void {
+function renderPlayerSnapshot(index: number, keepPlaybackClock = false, renderMap = true): void {
   playerSnapshotRows.replaceChildren();
   const lastIndex = Math.max(0, currentPlayerSnapshots.length - 1);
   currentSnapshotIndex = Math.max(0, Math.min(index, lastIndex));
@@ -768,7 +1227,7 @@ function renderPlayerSnapshot(index: number, keepPlaybackClock = false): void {
     cell.textContent = "No player controller / pawn samples were found in this replay.";
     row.append(cell);
     playerSnapshotRows.append(row);
-    renderPlayerMap(0, 0);
+    if (renderMap) renderPlayerMap(0, 0);
     updateReplayTimeline(0);
     updatePlaybackButton();
     return;
@@ -802,7 +1261,7 @@ function renderPlayerSnapshot(index: number, keepPlaybackClock = false): void {
     playerSnapshotRows.append(row);
   }
 
-  renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
+  if (renderMap) renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
   updateReplayTimeline(snapshot.time_seconds);
   updatePlaybackButton();
 }
@@ -865,6 +1324,9 @@ function renderReport(report: ReplayPreflightReport): void {
   );
 
   currentPlayerSnapshots = report.player_snapshots;
+  currentMapObjectSnapshots = Array.isArray(report.map_object_snapshots) ? report.map_object_snapshots : [];
+  urnTrackingAvailable = report.urn_tracking_available === true;
+  invalidatePlayerTrailCache();
   replayTickIntervalSeconds = Number.isFinite(report.tick_interval_seconds) && report.tick_interval_seconds > 0
     ? report.tick_interval_seconds
     : 1 / 64;
@@ -910,7 +1372,7 @@ function renderReport(report: ReplayPreflightReport): void {
 
   byId<HTMLParagraphElement>("report-note").textContent =
     report.notes + " Entity fields are sampled every " + report.field_sample_interval +
-      " parser ticks. Player samples are approximately once per second using the demo tick interval. " +
+      " parser ticks. Player positions are sampled at approximately 30 Hz; map entities (including troopers) at approximately 10 Hz. " +
       "This is a diagnostic inspector, not the final Stage 1 data record.";
   byId<HTMLSpanElement>("result-status").textContent = "SCAN COMPLETE";
 }
@@ -944,7 +1406,9 @@ function clearReplay(): void {
 
   stopPlayback();
   currentPlayerSnapshots = [];
+  currentMapObjectSnapshots = [];
   currentSnapshotIndex = 0;
+  invalidatePlayerTrailCache();
   mapLoadGeneration += 1;
   deadlockMapAssetsPromise = null;
   currentReplayMapName = "";
@@ -979,6 +1443,16 @@ function clearReplay(): void {
     metadataState.className = "state state-waiting";
   }
 }
+
+document.querySelectorAll<HTMLInputElement>("[data-map-layer]").forEach((input) => {
+  const key = input.dataset.mapLayer as keyof typeof mapLayerVisibility | undefined;
+  if (!key || !(key in mapLayerVisibility)) return;
+  input.checked = mapLayerVisibility[key];
+  input.addEventListener("change", () => {
+    mapLayerVisibility[key] = input.checked;
+    renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
+  });
+});
 
 playerSnapshotSlider.addEventListener("input", () => {
   stopPlayback();
@@ -1019,7 +1493,7 @@ mapRetryButton.addEventListener("click", () => {
 });
 
 window.addEventListener("resize", () => {
-  if (!playerMapCanvas.hidden) renderPlayerMap(currentSnapshotIndex);
+  if (!playerMapCanvas.hidden) renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
 });
 
 byId<HTMLButtonElement>("how-to-load").addEventListener("click", () => {
