@@ -18,6 +18,8 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 # Exact pin: Boon 0.21.0 adds the verified Urn carrier and live entity state trackers.
 boon-deadlock = "=0.21.0"
+boon-proto = "0.4"
+prost = "0.14"
 bzip2 = "0.5.2"
 tempfile = "3.23"
 zstd = "0.13"
