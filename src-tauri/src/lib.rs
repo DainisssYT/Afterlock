@@ -1467,10 +1467,10 @@ mod tests {
     fn fire_bullet_path_prefers_recorded_target_and_marks_direction_paths_estimated() {
         let mut message = CMsgFireBullets::default();
         message.origin = Some(CMsgVector {
-            x: Some(10.0), y: Some(20.0), z: Some(30.0),
+            x: Some(10.0), y: Some(20.0), z: Some(30.0), w: None,
         });
         message.target_pos = Some(CMsgVector {
-            x: Some(110.0), y: Some(120.0), z: Some(130.0),
+            x: Some(110.0), y: Some(120.0), z: Some(130.0), w: None,
         });
         let (target, estimated) = fire_bullet_endpoint(&message, [10.0, 20.0, 30.0]).unwrap();
         assert_eq!(target, [110.0, 120.0, 130.0]);
