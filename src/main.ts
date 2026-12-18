@@ -636,6 +636,11 @@ function renderPlayerMapLegend(): void {
     { symbol: "S", label: "Shrine · Team A", colour: "#55C0D5" },
     { symbol: "S", label: "Shrine · Team B", colour: "#E87569" },
     { symbol: "U", label: "Urn / carrier", colour: "#ffda65" },
+    { symbol: "S / M / L", label: "Neutral camp tier", colour: "#e7b95b" },
+    { symbol: "+", label: "Healing snack / spawn", colour: "#83c98d" },
+    { symbol: "R", label: "Rejuvenator", colour: "#83c98d" },
+    { symbol: "$", label: "Soul Bag", colour: "#83c98d" },
+    { symbol: "✕", label: "Player death", colour: "#e87569" },
     { symbol: "SS", label: "Sinner's Sacrifice", colour: "#b28be8" },
   ];
   for (const item of objectLegend) {
@@ -1008,9 +1013,22 @@ function describeLoadedMapAssets(versionLabel: string): string {
     ? currentStaticMapMarkers.length.toLocaleString() + " static interactable/camp locations"
     : "static interactable positions unavailable in this asset build";
   const urnStatus = urnTrackingAvailable ? "Urn carrier tracking available" : "Urn carrier tracking unavailable (Boon data catalog missing)";
+  const mapVersionStatus = mapAssetVersionMatchesReplay
+    ? "Map asset client version matches the replay build number."
+    : "Replay build " + (currentReplayBuildNumber || "unknown") +
+      " has no exact client-version match; latest available map assets are used, so some placements may differ.";
+  const campStatus = campTimerDataAvailable
+    ? "Neutral-camp and Mid-Boss timer vectors were found in this replay."
+    : "Neutral-camp spawn timer vectors were not available in this replay.";
+  const deathStatus = currentDeathEvents.length.toLocaleString() +
+    " player-death map events passed the nearby-player coordinate sanity filter.";
+  const elevationStatus = replayElevationBaselineZ === null
+    ? "No reliable elevation baseline; player marker sizes remain uniform."
+    : "Marker size gives a bounded relative-height cue only; it does not classify floors.";
   return "Deadlock game-file map assets v" + versionLabel +
-    " via Deadlock API. Player X/Y uses the game's world-to-minimap transform; the replay build is shown separately. " +
-    objectiveStatus + "; " + interactableStatus + ". " + urnStatus + ".";
+    " via Deadlock API. Player X/Y uses the game's world-to-minimap transform. " +
+    mapVersionStatus + " " + objectiveStatus + "; " + interactableStatus + ". " +
+    urnStatus + " " + campStatus + " " + deathStatus + " " + elevationStatus;
 }
 
 async function fetchJson<T>(url: string): Promise<T> {
@@ -1030,6 +1048,19 @@ function loadMapImage(image: HTMLImageElement, url: string | null): Promise<void
     image.onload = () => resolve();
     image.onerror = () => reject(new Error("A Deadlock map image layer could not be loaded."));
     image.src = url;
+  });
+}
+
+function syncMapArtLayerVisibility(): void {
+  const hasTunnels = Boolean(playerMapTunnelsImage.getAttribute("src"));
+  const hasRatTunnels = Boolean(playerMapRatTunnelsImage.getAttribute("src"));
+  playerMapTunnelsImage.hidden = !hasTunnels || !mapArtLayerVisibility.tunnels;
+  playerMapRatTunnelsImage.hidden = !hasRatTunnels || !mapArtLayerVisibility.ratTunnels;
+  document.querySelectorAll<HTMLInputElement>("[data-map-art-layer]").forEach((input) => {
+    const key = input.dataset.mapArtLayer as keyof typeof mapArtLayerVisibility | undefined;
+    if (!key || !(key in mapArtLayerVisibility)) return;
+    input.disabled = key === "tunnels" ? !hasTunnels : !hasRatTunnels;
+    if (input.disabled) input.checked = false;
   });
 }
 
@@ -1072,7 +1103,8 @@ async function loadDeadlockMapAssets(): Promise<void> {
     playerMapArt.hidden = false;
     playerMapCanvas.hidden = false;
     mapLoadMessage.hidden = true;
-    mapPreviewBadge.textContent = "TOP-DOWN GAME MAP";
+    syncMapArtLayerVisibility();
+    mapPreviewBadge.textContent = mapAssetVersionMatchesReplay ? "MAP VERSION MATCH" : "MAP VERSION FALLBACK";
     const versionLabel = deadlockMapAssetVersion === null ? "latest" : String(deadlockMapAssetVersion);
     mapSourceText.textContent = describeLoadedMapAssets(versionLabel);
     renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
@@ -1087,16 +1119,23 @@ async function loadDeadlockMapAssets(): Promise<void> {
 
   deadlockMapAssetsPromise = (async () => {
     let clientVersion: number | null = null;
+    mapAssetVersionMatchesReplay = false;
     try {
       const versions = await fetchJson<number[]>(DEADLOCK_ASSET_API + "/client-versions");
       if (!isCurrentMapLoad(loadGeneration, mapLoadGeneration)) return;
       if (Array.isArray(versions)) {
         const valid = versions.filter((version) => Number.isSafeInteger(version) && version > 0)
           .sort((a, b) => a - b);
-        clientVersion = valid.length > 0 ? valid[valid.length - 1] : null;
+        const replayBuild = Number(currentReplayBuildNumber);
+        if (Number.isSafeInteger(replayBuild) && valid.includes(replayBuild)) {
+          clientVersion = replayBuild;
+          mapAssetVersionMatchesReplay = true;
+        } else {
+          clientVersion = valid.length > 0 ? valid[valid.length - 1] : null;
+        }
       }
     } catch {
-      // The map endpoint defaults to its latest available version.
+      // The map endpoint defaults to latest; this is explicitly marked as a fallback.
     }
 
     const mapUrl = buildMapEndpointUrl(DEADLOCK_ASSET_API, clientVersion);
@@ -1142,10 +1181,11 @@ async function loadDeadlockMapAssets(): Promise<void> {
     deadlockMapRadius = radius;
     deadlockMapAssetVersion = clientVersion;
     deadlockMapAssetsReady = true;
+    syncMapArtLayerVisibility();
     playerMapArt.hidden = false;
     playerMapCanvas.hidden = false;
     mapLoadMessage.hidden = true;
-    mapPreviewBadge.textContent = "TOP-DOWN GAME MAP";
+    mapPreviewBadge.textContent = mapAssetVersionMatchesReplay ? "MAP VERSION MATCH" : "MAP VERSION FALLBACK";
     const versionLabel = clientVersion === null ? "latest" : String(clientVersion);
     mapSourceText.textContent = describeLoadedMapAssets(versionLabel);
     renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
@@ -1306,7 +1346,7 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
 
   const visibleMapObjectCount = drawMapObjects(context, project, timeSeconds, viewport);
   mapPositionCount.textContent = visiblePlayers.length + " / 12 players · " +
-    visibleMapObjectCount.toLocaleString() + " objects";
+    visibleMapObjectCount.toLocaleString() + " map markers";
 
   const currentPlayers = snapshot
     ? displayedPlayers.filter((player) =>
@@ -1321,8 +1361,10 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
     if (!point) continue;
     const colour = PLAYER_COLOURS[player.slot % PLAYER_COLOURS.length];
     const shape = teamShape(player.team_num);
+    const elevationScale = scaleForElevation(player.z, replayElevationBaselineZ);
     context.save();
     context.translate(point.x, point.y);
+    context.scale(elevationScale, elevationScale);
     if (player.carrying_urn) {
       context.save();
       context.strokeStyle = "#ffda65";
@@ -1361,6 +1403,14 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
     context.textAlign = "left";
     context.fillText("P" + (player.slot + 1), 12, -9);
     context.restore();
+    drawMapHealthBar(
+      context,
+      point.x,
+      point.y + 13 * elevationScale,
+      player.health,
+      player.max_health,
+      20 * elevationScale,
+    );
   }
 
   if (currentPlayers.length === 0) {
@@ -1490,7 +1540,7 @@ function renderPlayerSnapshot(index: number, keepPlaybackClock = false, renderMa
     byId<HTMLSpanElement>("player-snapshot-tick").textContent = "—";
     const row = document.createElement("tr");
     const cell = document.createElement("td");
-    cell.colSpan = 10;
+    cell.colSpan = 11;
     cell.className = "empty-cell";
     cell.textContent = "No player controller / pawn samples were found in this replay.";
     row.append(cell);
@@ -1508,15 +1558,23 @@ function renderPlayerSnapshot(index: number, keepPlaybackClock = false, renderMa
 
   for (const player of snapshot.players) {
     const row = document.createElement("tr");
+    const lifeStateLabel = player.life_state === null ? "—"
+      : player.life_state === 0 ? "Alive"
+      : player.life_state === 1 ? "Dying"
+      : player.life_state === 2 ? "Dead"
+      : player.life_state === 3 ? "Respawnable"
+      : player.life_state === 4 ? "Respawning"
+      : String(player.life_state);
     const values = [
       "Player " + (player.slot + 1),
       formatSampleValue(player.team_num),
       formatSampleValue(player.hero_id),
       formatSampleValue(player.x, 1),
       formatSampleValue(player.y, 1),
+      formatSampleValue(player.z, 1),
       formatSampleValue(player.health),
       formatSampleValue(player.max_health),
-      formatSampleValue(player.life_state),
+      lifeStateLabel,
       formatSampleValue(player.current_souls),
       formatSampleValue(player.spent_souls),
     ];
@@ -1596,6 +1654,10 @@ function renderReport(report: ReplayPreflightReport): void {
         Number.isFinite(event.time_seconds) && Number.isFinite(event.x) && Number.isFinite(event.y),
       )
     : [];
+  currentDeathEvents = filterPlausibleDeathEvents(report.player_deaths ?? [], currentPlayerSnapshots);
+  campTimerDataAvailable = report.camp_timer_data_available === true;
+  replayElevationBaselineZ = estimateElevationBaseline(currentPlayerSnapshots);
+  currentReplayBuildNumber = report.build_number || "";
   urnTrackingAvailable = report.urn_tracking_available === true;
   invalidatePlayerTrailCache();
   replayTickIntervalSeconds = Number.isFinite(report.tick_interval_seconds) && report.tick_interval_seconds > 0
@@ -1605,6 +1667,7 @@ function renderReport(report: ReplayPreflightReport): void {
   mapLoadGeneration += 1;
   deadlockMapAssetsPromise = null;
   currentReplayMapName = report.map_name || "";
+  mapAssetVersionMatchesReplay = false;
   playerMapArt.hidden = true;
   playerMapCanvas.hidden = true;
   playerMapOverlay.hidden = false;
@@ -1643,7 +1706,8 @@ function renderReport(report: ReplayPreflightReport): void {
 
   byId<HTMLParagraphElement>("report-note").textContent =
     report.notes + " Entity fields are sampled every " + report.field_sample_interval +
-      " parser ticks. Player positions are sampled at approximately 30 Hz; map entities (including troopers) at approximately 10 Hz. " +
+      " parser ticks. Player positions are sampled at approximately 30 Hz; moving map entities and match-state objects at approximately 10 Hz. " +
+      "Marker-size elevation is relative only; tunnel visibility is manually toggleable because ground-height and floor thresholds are not validated. " +
       "This is a diagnostic inspector, not the final Stage 1 data record.";
   byId<HTMLSpanElement>("result-status").textContent = "SCAN COMPLETE";
 }
@@ -1670,6 +1734,11 @@ async function inspectReplay(path: string): Promise<void> {
   currentPlayerSnapshots = [];
   currentMapObjectSnapshots = [];
   currentDestroyedMapProps = [];
+  currentDeathEvents = [];
+  campTimerDataAvailable = false;
+  replayElevationBaselineZ = null;
+  currentReplayBuildNumber = "";
+  mapAssetVersionMatchesReplay = false;
 
   try {
     await replaySamplesListenersReady;
@@ -1697,6 +1766,11 @@ async function inspectReplay(path: string): Promise<void> {
     currentPlayerSnapshots = [];
     currentMapObjectSnapshots = [];
     currentDestroyedMapProps = [];
+    currentDeathEvents = [];
+    campTimerDataAvailable = false;
+    replayElevationBaselineZ = null;
+    currentReplayBuildNumber = "";
+    mapAssetVersionMatchesReplay = false;
     const message = typeof error === "string" ? error : String(error);
     showError(message || "Replay inspection failed.");
   }
@@ -1709,6 +1783,11 @@ function clearReplay(): void {
   currentPlayerSnapshots = [];
   currentMapObjectSnapshots = [];
   currentDestroyedMapProps = [];
+  currentDeathEvents = [];
+  campTimerDataAvailable = false;
+  replayElevationBaselineZ = null;
+  currentReplayBuildNumber = "";
+  mapAssetVersionMatchesReplay = false;
   playerSampleBatches.clear();
   mapObjectSampleBatches.clear();
   replaySampleChunkWaiter?.();
@@ -1718,6 +1797,8 @@ function clearReplay(): void {
   deadlockMapAssetsPromise = null;
   currentReplayMapName = "";
   mapTeamOrder = [];
+  deadlockMapAssetsReady = false;
+  deadlockMapAssetVersion = null;
   playerMapArt.hidden = true;
   playerMapCanvas.hidden = true;
   playerMapOverlay.hidden = true;
@@ -1756,6 +1837,16 @@ document.querySelectorAll<HTMLInputElement>("[data-map-layer]").forEach((input) 
   input.addEventListener("change", () => {
     mapLayerVisibility[key] = input.checked;
     renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
+  });
+});
+
+document.querySelectorAll<HTMLInputElement>("[data-map-art-layer]").forEach((input) => {
+  const key = input.dataset.mapArtLayer as keyof typeof mapArtLayerVisibility | undefined;
+  if (!key || !(key in mapArtLayerVisibility)) return;
+  input.checked = mapArtLayerVisibility[key];
+  input.addEventListener("change", () => {
+    mapArtLayerVisibility[key] = input.checked;
+    syncMapArtLayerVisibility();
   });
 });
 
