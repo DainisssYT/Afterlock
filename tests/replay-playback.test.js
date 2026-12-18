@@ -200,3 +200,62 @@ test("statue destruction cannot accidentally remove a nearby crate marker", () =
 
   assert.deepEqual(visible, [markers[0]]);
 });
+
+
+test("CItemCrate deletion matches only the nearby static box placement", () => {
+  const markers = [
+    { kind: "wooden_crate", x: 10, y: 10 },
+    { kind: "golden_statue", x: 11, y: 10 },
+  ];
+  assert.deepEqual(visibleStaticMapMarkers(markers, [{
+    class_name: "CItemCrate", time_seconds: 1, x: 10, y: 10,
+  }], 2), [markers[1]]);
+});
+
+test("elevation baseline uses the lower decile and height scaling is bounded", async () => {
+  const { estimateElevationBaseline, scaleForElevation } = await import("../src/replay-playback.js");
+  const players = Array.from({ length: 20 }, (_, index) => ({
+    time_seconds: index,
+    players: [{ slot: 1, z: 100 + index * 100 }],
+  }));
+  assert.equal(estimateElevationBaseline(players), 200);
+  assert.equal(scaleForElevation(200, 200), 1);
+  assert.ok(scaleForElevation(2500, 200) > 1);
+  assert.equal(scaleForElevation(100000, 200), 1.35);
+  assert.equal(scaleForElevation(null, 200), 1);
+});
+
+test("death map events must match a player position at the event time", async () => {
+  const { filterPlausibleDeathEvents } = await import("../src/replay-playback.js");
+  const players = [
+    { time_seconds: 0, players: [{ slot: 0, x: 100, y: 200 }] },
+    { time_seconds: 1, players: [{ slot: 0, x: 200, y: 300 }] },
+  ];
+  const events = [
+    { time_seconds: 0.5, x: 150, y: 250, tick: 32, z: 0 },
+    { time_seconds: 0.5, x: 30000, y: 30000, tick: 32, z: 0 },
+    { time_seconds: 0.5, x: NaN, y: 250, tick: 32, z: 0 },
+  ];
+  assert.deepEqual(filterPlausibleDeathEvents(events, players), [events[0]]);
+});
+
+test("camp countdown follows game time, including game pauses", async () => {
+  const { getCampTimersAtTime } = await import("../src/replay-playback.js");
+  const samples = [
+    {
+      time_seconds: 0, game_time_seconds: 10,
+      camp_timers: [{ x: 10, y: 20, z: 0, is_mid_boss: false, next_spawn_game_time: 30 }],
+    },
+    {
+      time_seconds: 10, game_time_seconds: 10,
+      camp_timers: [{ x: 10, y: 20, z: 0, is_mid_boss: false, next_spawn_game_time: 30 }],
+    },
+    {
+      time_seconds: 20, game_time_seconds: 20,
+      camp_timers: [{ x: 10, y: 20, z: 0, is_mid_boss: false, next_spawn_game_time: 30 }],
+    },
+  ];
+  assert.equal(getCampTimersAtTime(samples, 5)[0].seconds_until_spawn, 20);
+  assert.equal(getCampTimersAtTime(samples, 10)[0].seconds_until_spawn, 20);
+  assert.equal(getCampTimersAtTime(samples, 15)[0].seconds_until_spawn, 15);
+});
