@@ -314,6 +314,9 @@ fn is_dynamic_map_object_kind(kind: &str) -> bool {
             | "patron"
             | "mid_boss"
             | "urn"
+            | "breakable"
+            | "rejuvenator"
+            | "soul_bag"
     )
 }
 
@@ -896,7 +899,7 @@ fn inspect_replay_file(
         map_object_sample_interval_ticks: map_object_sample_interval,
         parse_duration_ms,
         notes: format!(
-            "This is a local parser inspection report. Player samples use anonymous slots and never include names or Steam IDs. Moving units, objectives and Urn pickups are streamed in bounded batches at approximately 10 Hz. Static boxes, statues, camps and interactables are loaded from versioned map assets. Urn carrier state is tracked from the golden-idol modifier catalog (available: {}). PVS-inactive entities are not treated as destroyed.",
+            "This is a local parser inspection report. Player samples use anonymous slots and never include names or Steam IDs. Moving units, objectives, the Urn, breakables and transient pickups are streamed in bounded batches at approximately 10 Hz. Fixed boxes, statues, camps and interactables are loaded from versioned map assets. Urn carrier state is tracked from the golden-idol modifier catalog (available: {}). PVS-inactive entities are not treated as destroyed.",
             urn_tracking_available
         ),
     })
@@ -952,9 +955,12 @@ mod tests {
             assert!(is_dynamic_map_object_kind(kind), "expected {kind} to be sampled");
         }
 
+        for kind in ["breakable", "rejuvenator", "soul_bag"] {
+            assert!(is_dynamic_map_object_kind(kind), "expected {kind} to be sampled while active");
+        }
+
         for kind in [
-            "crate", "breakable", "golden_statue", "rejuvenator",
-            "healing_snack", "soul_bag", "sinners_sacrifice",
+            "crate", "golden_statue", "healing_snack", "sinners_sacrifice",
         ] {
             assert!(!is_dynamic_map_object_kind(kind), "expected {kind} to use static map placements");
         }
