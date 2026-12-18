@@ -1077,17 +1077,25 @@ function drawMapObjects(
       if (player.controller_entity_index !== null) playerByEntity.set(player.controller_entity_index, player);
     }
 
-    if (mapLayerVisibility.gunfire) {
+    if (mapLayerVisibility.gunfire || mapLayerVisibility.abilities) {
+      const projectCombatPoint = (x: number, y: number): { x: number; y: number } => {
+        const normalized = worldToMapFraction(x, y, deadlockMapRadius);
+        return {
+          x: viewport.x + Math.max(0, Math.min(1, normalized.left)) * viewport.width,
+          y: viewport.y + Math.max(0, Math.min(1, normalized.top)) * viewport.height,
+        };
+      };
       for (const event of projectilesVisibleAtTime(currentProjectileEvents, timeSeconds)) {
+        if (event.ability_as_bullet ? !mapLayerVisibility.abilities : !mapLayerVisibility.gunfire) continue;
         const shooter = event.shooter_entity_index === null
           ? undefined
           : playerByEntity.get(event.shooter_entity_index);
         if (!shooter) continue;
         const colour = PLAYER_COLOURS[shooter.slot % PLAYER_COLOURS.length];
-        const from = project(event.start_x, event.start_y);
+        const from = projectCombatPoint(event.start_x, event.start_y);
         const endX = event.start_x + (event.end_x - event.start_x) * event.progress;
         const endY = event.start_y + (event.end_y - event.start_y) * event.progress;
-        const to = project(endX, endY);
+        const to = projectCombatPoint(endX, endY);
         if (!from || !to) continue;
 
         context.save();
