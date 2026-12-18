@@ -2247,9 +2247,10 @@ function togglePlayerFollowExpanded(): void {
         playerFollowRestorePosition.top,
       );
     } else {
-      playerFollowPanel.style.left = "";
-      playerFollowPanel.style.top = "";
-      playerFollowPanel.style.right = "";
+      setPlayerFollowPanelPosition(
+        (dropTarget.clientWidth - playerFollowPanel.offsetWidth) / 2,
+        (dropTarget.clientHeight - playerFollowPanel.offsetHeight) / 2,
+      );
     }
   } else if (playerFollowRestorePosition) {
     setPlayerFollowPanelPosition(
