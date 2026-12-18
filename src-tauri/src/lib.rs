@@ -122,6 +122,7 @@ struct PlayerSample {
     health: Option<i64>,
     max_health: Option<i64>,
     life_state: Option<i64>,
+    is_stale: bool,
     current_souls: Option<i64>,
     spent_souls: Option<i64>,
     carrying_urn: bool,
@@ -933,9 +934,9 @@ fn inspect_replay_file(
             let mut players = Vec::<PlayerSample>::new();
 
             for (_, controller) in context.entities().iter() {
-                if !controller.active
-                    || controller.class_name.as_ref() != PLAYER_CONTROLLER_CLASS
-                {
+                // Inactive controllers remain in Boon's container. Their cached pawn
+                // position is shown as a faded last-seen marker until the slot is deleted.
+                if controller.class_name.as_ref() != PLAYER_CONTROLLER_CLASS {
                     continue;
                 }
 
@@ -957,7 +958,7 @@ fn inspect_replay_file(
                     .get_handle(controller_hero_pawn_key)
                     .and_then(|handle| context.entities().get_by_handle(handle))
                     .filter(|candidate| {
-                        candidate.class_name.as_ref() == PLAYER_PAWN_CLASS && candidate.active
+                        candidate.class_name.as_ref() == PLAYER_PAWN_CLASS
                     })
                     .or_else(|| {
                         controller
@@ -965,7 +966,6 @@ fn inspect_replay_file(
                             .and_then(|handle| context.entities().get_by_handle(handle))
                             .filter(|candidate| {
                                 candidate.class_name.as_ref() == PLAYER_PAWN_CLASS
-                                    && candidate.active
                             })
                     });
 
@@ -998,6 +998,7 @@ fn inspect_replay_file(
                     health: pawn.and_then(|p| optional_i64(p, pawn_health_key)),
                     max_health: pawn.and_then(|p| optional_i64(p, pawn_max_health_key)),
                     life_state: pawn.and_then(|p| optional_i64(p, pawn_life_state_key)),
+                    is_stale: !controller.active || pawn.is_some_and(|p| !p.active),
                     current_souls: pawn.and_then(|p| optional_i64(p, pawn_current_souls_key)),
                     spent_souls: pawn.and_then(|p| optional_i64(p, pawn_spent_souls_key)),
                     carrying_urn,
