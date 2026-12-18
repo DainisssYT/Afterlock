@@ -168,6 +168,7 @@ struct MapObjectSnapshot {
     tick: i32,
     time_seconds: f64,
     game_time_seconds: Option<f32>,
+    mid_boss_next_spawn_game_time: Option<f32>,
     objects: Vec<MapObjectSample>,
     camp_timers: Vec<NeutralCampTimerSample>,
 }
@@ -287,6 +288,15 @@ fn sample_interval_ticks(tick_interval_seconds: f64) -> i32 {
 fn optional_i64(entity: &boon::Entity, key: Option<u64>) -> Option<i64> {
     key.filter(|resolved| entity.fields.contains_key(resolved))
         .map(|resolved| entity.get_i64(Some(resolved)))
+}
+
+fn optional_f32(entity: &boon::Entity, key: Option<u64>) -> Option<f32> {
+    key.filter(|resolved| entity.fields.contains_key(resolved))
+        .map(|resolved| entity.get_f32(Some(resolved)))
+}
+
+fn has_confirmed_zero_health(health: Option<i64>, max_health: Option<i64>) -> bool {
+    matches!((health, max_health), (Some(current), Some(maximum)) if maximum > 0 && current <= 0)
 }
 
 fn has_fields(entity: &boon::Entity, keys: &[Option<u64>; 3]) -> bool {
@@ -672,6 +682,7 @@ fn inspect_replay_file(
     // from the map after an explicit Deleted transition, never on a PVS departure.
     let mut breakable_keys = BTreeMap::<String, (MapObjectKeys, Option<u64>)>::new();
     let mut breakable_live = HashMap::<boon::EntityId, BreakableState>::new();
+    let mut destroyed_breakable_ids = HashSet::<boon::EntityId>::new();
     let mut destroyed_map_props = Vec::<DestroyedMapProp>::new();
     let mut camp_timer_data_available = false;
 
@@ -853,16 +864,33 @@ fn inspect_replay_file(
                     }
                 })
                 .unwrap_or_default();
-            breakable_live.insert(
-                id,
-                BreakableState {
-                    class_name: class_name.to_string(),
-                    subclass_id,
-                    x,
-                    y,
-                    z,
-                },
-            );
+            let state = BreakableState {
+                class_name: class_name.to_string(),
+                subclass_id,
+                x,
+                y,
+                z,
+            };
+            let health = optional_i64(entity, keys.health);
+            let max_health = optional_i64(entity, keys.max_health);
+            if has_confirmed_zero_health(health, max_health) {
+                if destroyed_breakable_ids.insert(id) {
+                    destroyed_map_props.push(DestroyedMapProp {
+                        tick,
+                        time_seconds: f64::from(tick) * tick_interval_seconds,
+                        entity_index: index,
+                        entity_serial: entity.serial,
+                        class_name: state.class_name,
+                        subclass_id: state.subclass_id,
+                        x: state.x,
+                        y: state.y,
+                        z: state.z,
+                    });
+                }
+                breakable_live.remove(&id);
+                continue;
+            }
+            breakable_live.insert(id, state);
         }
 
         // Deleted is the only lifecycle transition that proves an entity has
@@ -884,17 +912,19 @@ fn inspect_replay_file(
                 }
             }
             if let Some(state) = breakable_live.remove(&change.id()) {
-                destroyed_map_props.push(DestroyedMapProp {
-                    tick,
-                    time_seconds: f64::from(tick) * tick_interval_seconds,
-                    entity_index: change.index,
-                    entity_serial: change.serial,
-                    class_name: state.class_name,
-                    subclass_id: state.subclass_id,
-                    x: state.x,
-                    y: state.y,
-                    z: state.z,
-                });
+                if destroyed_breakable_ids.insert(change.id()) {
+                    destroyed_map_props.push(DestroyedMapProp {
+                        tick,
+                        time_seconds: f64::from(tick) * tick_interval_seconds,
+                        entity_index: change.index,
+                        entity_serial: change.serial,
+                        class_name: state.class_name,
+                        subclass_id: state.subclass_id,
+                        x: state.x,
+                        y: state.y,
+                        z: state.z,
+                    });
+                }
             }
         }
 
@@ -1054,6 +1084,7 @@ fn inspect_replay_file(
                     max_health,
                 });
             }
+            let mut mid_boss_next_spawn_game_time = None;
             for class_name in ["CCitadelGameRulesProxy", "CCitadelGameRules"] {
                 let Some(entity) = context.entities().iter()
                     .map(|(_, entity)| entity)
@@ -1063,7 +1094,13 @@ fn inspect_replay_file(
                 };
                 if let Some(serializer) = context.serializers().get(class_name) {
                     camp_timers = collect_neutral_camp_timers(entity, serializer);
-                    if !camp_timers.is_empty() {
+                    let prefix = if class_name == "CCitadelGameRulesProxy" { "m_pGameRules." } else { "" };
+                    let mid_boss_key = serializer.resolve_field_key(
+                        &format!("{prefix}m_tNextMidBossSpawnTime")
+                    );
+                    mid_boss_next_spawn_game_time = optional_f32(entity, mid_boss_key)
+                        .filter(|value| value.is_finite() && *value > 0.0);
+                    if !camp_timers.is_empty() || mid_boss_next_spawn_game_time.is_some() {
                         camp_timer_data_available = true;
                         break;
                     }
@@ -1075,6 +1112,7 @@ fn inspect_replay_file(
                 tick,
                 time_seconds: f64::from(tick) * tick_interval_seconds,
                 game_time_seconds: game_time.filter(|value| value.is_finite()),
+                mid_boss_next_spawn_game_time,
                 objects,
                 camp_timers,
             });
@@ -1298,6 +1336,16 @@ mod tests {
             vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
         );
         assert_eq!(numeric_field_values(&FieldValue::Bool(true)), vec![1.0]);
+    }
+
+    #[test]
+    fn breakable_destruction_requires_a_real_zero_health_or_entity_deletion_signal() {
+        assert!(has_confirmed_zero_health(Some(0), Some(100)));
+        assert!(has_confirmed_zero_health(Some(-1), Some(100)));
+        assert!(!has_confirmed_zero_health(Some(1), Some(100)));
+        assert!(!has_confirmed_zero_health(Some(0), Some(0)));
+        assert!(!has_confirmed_zero_health(None, Some(100)));
+        assert!(!has_confirmed_zero_health(Some(0), None));
     }
 
     #[test]
