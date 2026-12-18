@@ -182,3 +182,21 @@ test("destruction events do not remove unrelated interactables or distant props"
 
   assert.deepEqual(visible, markers);
 });
+
+
+test("statue destruction cannot accidentally remove a nearby crate marker", () => {
+  const markers = [
+    { kind: "wooden_crate", x: 100, y: 100 },
+    { kind: "golden_statue", x: 110, y: 100 },
+  ];
+  const visible = visibleStaticMapMarkers(markers, [
+    {
+      class_name: "CCitadel_Nano_Predatory_Statue",
+      time_seconds: 1,
+      x: 101,
+      y: 100,
+    },
+  ], 2);
+
+  assert.deepEqual(visible, [markers[0]]);
+});
