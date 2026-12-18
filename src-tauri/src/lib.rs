@@ -1418,6 +1418,8 @@ fn inspect_replay_file(
         .collect();
 
     let parse_duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    let projectile_event_count = projectile_events.len();
+    let ability_event_count = ability_events.len();
 
     Ok(ReplayPreflightReport {
         file_name,
@@ -1450,8 +1452,8 @@ fn inspect_replay_file(
             "This is a local parser inspection report. Player samples use anonymous slots and never include names or Steam IDs. Player and moving-object timelines are streamed in bounded batches; moving map samples are approximately 10 Hz. Entities outside the PVS remain as faded last-seen markers while their cached state exists. Fixed boxes, statues, camps and interactables are loaded from versioned map assets. Static breakable markers are removed on a confirmed zero-health observation or Boon Deleted transition; LeftPvs alone is not destruction. Neutral-camp/Mid-Boss timer data is available in this replay: {}. Urn carrier state is tracked from the golden-idol modifier catalog (available: {}). Recorded projectile events: {}; ability-use/contact events: {}.",
             camp_timer_data_available,
             urn_tracking_available,
-            projectile_events.len(),
-            ability_events.len()
+            projectile_event_count,
+            ability_event_count
         ),
     })
 }
