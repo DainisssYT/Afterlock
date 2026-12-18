@@ -2270,9 +2270,10 @@ function togglePlayerFollowExpanded(): void {
 
   const expanded = !playerFollowPanel.classList.contains("is-expanded");
   if (expanded) {
-    playerFollowRestorePosition = playerFollowPanel.style.left !== ""
-      ? { left: playerFollowPanel.offsetLeft, top: playerFollowPanel.offsetTop }
-      : null;
+    playerFollowRestorePosition = {
+      left: playerFollowPanel.offsetLeft,
+      top: playerFollowPanel.offsetTop,
+    };
   }
   playerFollowPanel.classList.toggle("is-expanded", expanded);
   playerFollowExpandButton.textContent = expanded ? "↙" : "⤢";
@@ -2378,6 +2379,12 @@ function movePlayerFollowPanelDrag(event: PointerEvent): void {
     event.clientX - shellRect.left - playerFollowPanelDragOffset.x,
     event.clientY - shellRect.top - playerFollowPanelDragOffset.y,
   );
+  if (playerFollowPanel.classList.contains("is-expanded")) {
+    playerFollowRestorePosition = {
+      left: playerFollowPanel.offsetLeft,
+      top: playerFollowPanel.offsetTop,
+    };
+  }
 }
 
 function endPlayerFollowPanelDrag(event: PointerEvent): void {
