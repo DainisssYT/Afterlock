@@ -121,10 +121,15 @@ export function visibleStaticMapMarkers(markers, destroyedProps, timeSeconds, ma
     .sort((left, right) => left.time_seconds - right.time_seconds);
 
   for (const event of events) {
+    const allowedKinds = event.class_name === "CCitadel_Nano_Predatory_Statue"
+      ? new Set(["golden_statue"])
+      : event.class_name === "CCitadel_BreakableProp"
+        ? new Set(["wooden_crate", "metal_crate", "crate", "breakable"])
+        : BREAKABLE_STATIC_KINDS;
     let nearest = -1;
     let nearestDistanceSquared = maxDistanceSquared;
     for (const { marker, index } of candidates) {
-      if (removed.has(index)) continue;
+      if (removed.has(index) || !allowedKinds.has(marker.kind)) continue;
       const dx = marker.x - event.x;
       const dy = marker.y - event.y;
       const distanceSquared = dx * dx + dy * dy;
