@@ -1522,6 +1522,506 @@ function updatePlayerTrailCache(
   return playerTrailCanvas;
 }
 
+
+function drawPerspectiveTextureTriangle(
+  context: CanvasRenderingContext2D,
+  image: HTMLImageElement,
+  source: Array<{ x: number; y: number }>,
+  destination: Array<{ x: number; y: number }>,
+): void {
+  const [s0, s1, s2] = source;
+  const [d0, d1, d2] = destination;
+  const denominator =
+    (s0.x - s2.x) * (s1.y - s2.y) -
+    (s1.x - s2.x) * (s0.y - s2.y);
+  if (!Number.isFinite(denominator) || Math.abs(denominator) < 0.0001) return;
+
+  const a = (
+    (d0.x - d2.x) * (s1.y - s2.y) -
+    (d1.x - d2.x) * (s0.y - s2.y)
+  ) / denominator;
+  const c = (
+    (s0.x - s2.x) * (d1.x - d2.x) -
+    (s1.x - s2.x) * (d0.x - d2.x)
+  ) / denominator;
+  const e = d2.x - a * s2.x - c * s2.y;
+  const b = (
+    (d0.y - d2.y) * (s1.y - s2.y) -
+    (d1.y - d2.y) * (s0.y - s2.y)
+  ) / denominator;
+  const d = (
+    (s0.x - s2.x) * (d1.y - d2.y) -
+    (s1.x - s2.x) * (d0.y - d2.y)
+  ) / denominator;
+  const f = d2.y - b * s2.x - d * s2.y;
+  if (![a, b, c, d, e, f].every(Number.isFinite)) return;
+
+  context.save();
+  context.beginPath();
+  context.moveTo(d0.x, d0.y);
+  context.lineTo(d1.x, d1.y);
+  context.lineTo(d2.x, d2.y);
+  context.closePath();
+  context.clip();
+  context.transform(a, b, c, d, e, f);
+  context.drawImage(image, 0, 0);
+  context.restore();
+}
+
+function drawPerspectiveGround(
+  context: CanvasRenderingContext2D,
+  camera: { x: number; y: number; z: number; camera_pitch: number; camera_yaw: number },
+  viewport: { width: number; height: number },
+): void {
+  const image = playerMapBaseImage;
+  if (!deadlockMapAssetsReady || image.naturalWidth <= 0 ||
+      image.naturalHeight <= 0 || deadlockMapRadius <= 0) return;
+
+  const yaw = camera.camera_yaw * Math.PI / 180;
+  const forwardX = Math.cos(yaw);
+  const forwardY = Math.sin(yaw);
+  const rightX = -Math.sin(yaw);
+  const rightY = Math.cos(yaw);
+  const groundZ = camera.z - (Number.isFinite(camera.camera_height) ? camera.camera_height : 64);
+  const expanded = playerFollowPanel.classList.contains("is-expanded");
+  const rows = expanded ? 18 : 12;
+  const columns = expanded ? 14 : 10;
+  const nearDistance = 70;
+  const farDistance = Math.min(deadlockMapRadius * 1.65, 16_000);
+  const halfWidth = Math.min(deadlockMapRadius * 1.15, 8_000);
+
+  type GroundCorner = {
+    source: { x: number; y: number };
+    screen: { x: number; y: number };
+  };
+
+  const cornerAt = (distance: number, side: number): GroundCorner | null => {
+    const worldX = camera.x + forwardX * distance + rightX * side;
+    const worldY = camera.y + forwardY * distance + rightY * side;
+    const normalized = worldToMapFraction(worldX, worldY, deadlockMapRadius);
+    if (normalized.left < 0 || normalized.left > 1 ||
+        normalized.top < 0 || normalized.top > 1) return null;
+    const screen = projectPerspectivePoint(
+      camera,
+      { x: worldX, y: worldY, z: groundZ },
+      viewport,
+    );
+    if (!screen) return null;
+    return {
+      source: {
+        x: normalized.left * image.naturalWidth,
+        y: normalized.top * image.naturalHeight,
+      },
+      screen: { x: screen.x, y: screen.y },
+    };
+  };
+
+  for (let row = 0; row < rows; row += 1) {
+    const progress0 = row / rows;
+    const progress1 = (row + 1) / rows;
+    const distance0 = nearDistance + (farDistance - nearDistance) * progress0;
+    const distance1 = nearDistance + (farDistance - nearDistance) * progress1;
+
+    for (let column = 0; column < columns; column += 1) {
+      const side0 = -halfWidth + (2 * halfWidth * column) / columns;
+      const side1 = -halfWidth + (2 * halfWidth * (column + 1)) / columns;
+      const corners = [
+        cornerAt(distance0, side0),
+        cornerAt(distance0, side1),
+        cornerAt(distance1, side1),
+        cornerAt(distance1, side0),
+      ];
+      if (corners.some((corner) => corner === null)) continue;
+      const [nearLeft, nearRight, farRight, farLeft] = corners as GroundCorner[];
+      drawPerspectiveTextureTriangle(
+        context,
+        image,
+        [nearLeft.source, nearRight.source, farRight.source],
+        [nearLeft.screen, nearRight.screen, farRight.screen],
+      );
+      drawPerspectiveTextureTriangle(
+        context,
+        image,
+        [nearLeft.source, farRight.source, farLeft.source],
+        [nearLeft.screen, farRight.screen, farLeft.screen],
+      );
+    }
+  }
+
+  const shade = context.createLinearGradient(0, viewport.height * 0.34, 0, viewport.height);
+  shade.addColorStop(0, "rgba(4, 9, 15, 0.06)");
+  shade.addColorStop(1, "rgba(4, 9, 15, 0.48)");
+  context.fillStyle = shade;
+  context.fillRect(0, 0, viewport.width, viewport.height);
+}
+
+function getPerspectiveFallbackYaw(slot: number, timeSeconds: number): number {
+  const index = findSnapshotIndexAtOrBefore(currentPlayerSnapshots, timeSeconds);
+  if (index < 0) return 0;
+  let current: PlayerSample | undefined;
+  for (let cursor = index; cursor >= 0 && !current; cursor -= 1) {
+    current = currentPlayerSnapshots[cursor]?.players.find((player) =>
+      player.slot === slot && hasWorldPosition(player),
+    );
+  }
+  if (!current) return 0;
+
+  for (let cursor = index - 1; cursor >= Math.max(0, index - 20); cursor -= 1) {
+    const previous = currentPlayerSnapshots[cursor]?.players.find((player) =>
+      player.slot === slot && hasWorldPosition(player),
+    );
+    if (!previous) continue;
+    const dx = (current.x as number) - (previous.x as number);
+    const dy = (current.y as number) - (previous.y as number);
+    if (Math.hypot(dx, dy) >= 24) {
+      return Math.atan2(dy, dx) * 180 / Math.PI;
+    }
+  }
+  return 0;
+}
+
+function perspectiveMarkerColour(kind: string, team: number | null): string {
+  if (kind === "wooden_crate" || kind === "crate" || kind === "breakable") return "#b68a60";
+  if (kind === "metal_crate") return "#aebac4";
+  if (kind === "golden_statue") return "#f0c64c";
+  if (kind === "urn" || kind.startsWith("urn_")) return "#ffda65";
+  if (kind === "healing_snack") return "#83c98d";
+  if (kind === "sinners_sacrifice") return "#b28be8";
+  if (kind === "neutral" || kind === "neutral_camp" || kind === "mid_boss") return "#e7b95b";
+  return getMapTeamColour(team);
+}
+
+function perspectiveMarkerHeight(kind: string): number {
+  if (kind === "player") return 76;
+  if (kind === "guardian" || kind === "walker" || kind === "base_guardian" ||
+      kind === "shrine" || kind === "patron" || kind === "mid_boss" ||
+      kind === "sinners_sacrifice") return 105;
+  if (kind === "trooper" || kind === "neutral") return 42;
+  if (kind === "golden_statue") return 52;
+  if (kind === "wooden_crate" || kind === "metal_crate" || kind === "crate" ||
+      kind === "breakable") return 38;
+  return 32;
+}
+
+function drawPerspectiveActor(
+  context: CanvasRenderingContext2D,
+  camera: { x: number; y: number; z: number; camera_pitch: number; camera_yaw: number },
+  viewport: { width: number; height: number },
+  actor: {
+    kind: string;
+    label: string;
+    x: number;
+    y: number;
+    z: number;
+    colour: string;
+    stale?: boolean;
+    health?: number | null;
+    maxHealth?: number | null;
+  },
+): number {
+  const base = projectPerspectivePoint(camera, { x: actor.x, y: actor.y, z: actor.z }, viewport);
+  const top = projectPerspectivePoint(
+    camera,
+    { x: actor.x, y: actor.y, z: actor.z + perspectiveMarkerHeight(actor.kind) },
+    viewport,
+  );
+  if (!base || !top || base.depth > 18_000 ||
+      base.x < -70 || base.x > viewport.width + 70 ||
+      base.y < -100 || base.y > viewport.height + 70) return base?.depth ?? 0;
+
+  const stemHeight = Math.max(3, base.y - top.y);
+  const size = Math.max(2.5, Math.min(15, stemHeight * 0.28));
+  context.save();
+  context.globalAlpha = actor.stale ? 0.36 : 1;
+  context.strokeStyle = actor.colour;
+  context.fillStyle = actor.colour;
+  context.lineWidth = Math.max(1, Math.min(2.5, size * 0.18));
+  context.shadowColor = actor.colour;
+  context.shadowBlur = Math.min(9, size * 0.55);
+
+  context.beginPath();
+  context.ellipse(base.x, base.y, size * 0.85, Math.max(1.5, size * 0.3), 0, 0, Math.PI * 2);
+  context.stroke();
+
+  context.beginPath();
+  context.moveTo(base.x, base.y);
+  context.lineTo(top.x, top.y);
+  context.stroke();
+  context.shadowBlur = 0;
+
+  if (actor.kind === "player" || actor.kind === "trooper" || actor.kind === "neutral") {
+    context.beginPath();
+    context.arc(top.x, top.y, size * 0.62, 0, Math.PI * 2);
+    context.fill();
+    context.strokeStyle = "#111923";
+    context.stroke();
+  } else if (actor.kind === "wooden_crate" || actor.kind === "metal_crate" ||
+      actor.kind === "crate" || actor.kind === "breakable") {
+    context.fillRect(top.x - size, top.y - size * 0.7, size * 2, size * 1.4);
+    context.strokeRect(top.x - size, top.y - size * 0.7, size * 2, size * 1.4);
+  } else {
+    context.beginPath();
+    context.arc(top.x, top.y, size * 0.9, 0, Math.PI * 2);
+    context.fill();
+    context.strokeStyle = "#111923";
+    context.stroke();
+  }
+
+  if (base.depth < 9_000 && actor.label) {
+    const label = actor.label.length > 14 ? actor.label.slice(0, 12) + "…" : actor.label;
+    context.font = "700 8px Inter, sans-serif";
+    context.textAlign = "center";
+    context.textBaseline = "bottom";
+    context.fillStyle = "rgba(5, 10, 15, 0.82)";
+    const labelWidth = Math.ceil(context.measureText(label).width) + 6;
+    context.fillRect(top.x - labelWidth / 2, top.y - size - 13, labelWidth, 11);
+    context.fillStyle = "#f4f7fa";
+    context.fillText(label, top.x, top.y - size - 4);
+  }
+
+  if (actor.health !== null && actor.health !== undefined &&
+      actor.maxHealth !== null && actor.maxHealth !== undefined &&
+      Number.isFinite(actor.health) && Number.isFinite(actor.maxHealth) &&
+      actor.maxHealth > 0 && base.depth < 5_000) {
+    const width = Math.max(12, Math.min(30, size * 2.8));
+    const ratio = Math.max(0, Math.min(1, actor.health / actor.maxHealth));
+    context.fillStyle = "rgba(4, 8, 12, 0.88)";
+    context.fillRect(top.x - width / 2, top.y + size + 2, width, 3);
+    context.fillStyle = ratio > 0.55 ? "#76d58b" : ratio > 0.25 ? "#e4c66a" : "#eb7b72";
+    context.fillRect(top.x - width / 2, top.y + size + 2, width * ratio, 3);
+  }
+
+  context.restore();
+  return base.depth;
+}
+
+function renderPlayerPerspective(timeSeconds: number): void {
+  if (playerFollowPanel.hidden || selectedPlayerSlot === null ||
+      playerFollowPanel.classList.contains("is-minimized")) return;
+
+  const rect = playerFollowCanvas.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  const pixelWidth = Math.round(rect.width * pixelRatio);
+  const pixelHeight = Math.round(rect.height * pixelRatio);
+  if (playerFollowCanvas.width !== pixelWidth || playerFollowCanvas.height !== pixelHeight) {
+    playerFollowCanvas.width = pixelWidth;
+    playerFollowCanvas.height = pixelHeight;
+  }
+
+  const context = playerFollowCanvas.getContext("2d");
+  if (!context) return;
+  context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  context.clearRect(0, 0, rect.width, rect.height);
+
+  const background = context.createLinearGradient(0, 0, 0, rect.height);
+  background.addColorStop(0, "#111d2a");
+  background.addColorStop(0.52, "#1a2732");
+  background.addColorStop(1, "#090f16");
+  context.fillStyle = background;
+  context.fillRect(0, 0, rect.width, rect.height);
+
+  const sample = interpolatePlayerPerspective(
+    currentPlayerSnapshots,
+    timeSeconds,
+    selectedPlayerSlot,
+  );
+  if (!sample || !hasWorldPosition(sample)) {
+    playerFollowName.textContent = "Player " + (selectedPlayerSlot + 1);
+    playerFollowStatus.textContent = "No player position at this replay time";
+    playerFollowSceneMessage.hidden = false;
+    playerFollowSceneMessage.textContent = "This player has no recorded position at the current timestamp.";
+    return;
+  }
+
+  const hasRecordedCamera = Number.isFinite(sample.camera_yaw) &&
+    Number.isFinite(sample.camera_pitch);
+  const cameraHeight = Number.isFinite(sample.camera_height)
+    ? Math.max(24, Math.min(160, sample.camera_height as number))
+    : 64;
+  const camera = {
+    x: sample.x as number,
+    y: sample.y as number,
+    z: (Number.isFinite(sample.z) ? sample.z as number : 0) + cameraHeight,
+    camera_yaw: Number.isFinite(sample.camera_yaw)
+      ? sample.camera_yaw as number
+      : getPerspectiveFallbackYaw(selectedPlayerSlot, timeSeconds),
+    camera_pitch: Number.isFinite(sample.camera_pitch)
+      ? sample.camera_pitch as number
+      : 55,
+    camera_height: cameraHeight,
+  };
+  const viewport = { width: rect.width, height: rect.height };
+
+  drawPerspectiveGround(context, camera, viewport);
+
+  const actors: Array<{
+    kind: string;
+    label: string;
+    x: number;
+    y: number;
+    z: number;
+    colour: string;
+    stale?: boolean;
+    health?: number | null;
+    maxHealth?: number | null;
+  }> = [];
+
+  const players = interpolatePlayerPositions(currentPlayerSnapshots, timeSeconds);
+  for (const player of players) {
+    if (player.slot === selectedPlayerSlot || !hasWorldPosition(player)) continue;
+    actors.push({
+      kind: "player",
+      label: "P" + (player.slot + 1),
+      x: player.x as number,
+      y: player.y as number,
+      z: Number.isFinite(player.z) ? player.z as number : sample.z ?? 0,
+      colour: PLAYER_COLOURS[player.slot % PLAYER_COLOURS.length],
+      stale: player.is_stale,
+      health: player.health,
+      maxHealth: player.max_health,
+    });
+  }
+
+  for (const object of getMapObjectsAtTime(timeSeconds)) {
+    if (!isMapLayerEnabled(object.kind)) continue;
+    actors.push({
+      kind: object.kind,
+      label: object.kind === "trooper" ? "TROOPER"
+        : object.kind === "neutral" ? "NEUTRAL"
+        : object.kind === "guardian" ? "GUARDIAN"
+        : object.kind === "walker" ? "WALKER"
+        : object.kind === "mid_boss" ? "MID BOSS"
+        : object.kind === "urn" ? "URN"
+        : object.kind.replaceAll("_", " ").toUpperCase(),
+      x: object.x,
+      y: object.y,
+      z: object.z,
+      colour: perspectiveMarkerColour(object.kind, object.team_num),
+      stale: object.is_stale,
+      health: object.health,
+      maxHealth: object.max_health,
+    });
+  }
+
+  const staticMarkers = visibleStaticMapMarkers(
+    currentStaticMapMarkers,
+    currentDestroyedMapProps,
+    timeSeconds,
+  );
+  for (const marker of staticMarkers) {
+    if (!isMapLayerEnabled(marker.kind)) continue;
+    actors.push({
+      kind: marker.kind,
+      label: marker.label ?? marker.kind.replaceAll("_", " ").toUpperCase(),
+      x: marker.x,
+      y: marker.y,
+      z: marker.z,
+      colour: perspectiveMarkerColour(marker.kind, marker.team),
+    });
+  }
+
+  for (const objective of currentStaticObjectiveMarkers) {
+    if (!mapLayerVisibility.objectives) continue;
+    actors.push({
+      kind: objective.kind,
+      label: objective.kind.replaceAll("_", " ").toUpperCase(),
+      x: objective.x * deadlockMapRadius * 2 - deadlockMapRadius,
+      y: deadlockMapRadius - objective.y * deadlockMapRadius * 2,
+      z: Number.isFinite(sample.z) ? sample.z as number : 0,
+      colour: getMapTeamColour(objective.team),
+    });
+  }
+
+  const projectedActors = actors
+    .map((actor) => ({
+      actor,
+      base: projectPerspectivePoint(
+        camera,
+        { x: actor.x, y: actor.y, z: actor.z },
+        viewport,
+      ),
+    }))
+    .filter((entry) => entry.base !== null)
+    .sort((left, right) => (right.base?.depth ?? 0) - (left.base?.depth ?? 0));
+  for (const entry of projectedActors) {
+    drawPerspectiveActor(context, camera, viewport, entry.actor);
+  }
+
+  const selectedEntityIds = new Set<number>();
+  if (sample.entity_index !== null) selectedEntityIds.add(sample.entity_index);
+  if (sample.controller_entity_index !== null) selectedEntityIds.add(sample.controller_entity_index);
+  for (const event of projectilesVisibleAtTime(currentProjectileEvents, timeSeconds)) {
+    if (event.shooter_entity_index === null ||
+        !selectedEntityIds.has(event.shooter_entity_index)) continue;
+    const start = projectPerspectivePoint(
+      camera,
+      { x: event.start_x, y: event.start_y, z: event.start_z },
+      viewport,
+    );
+    const end = projectPerspectivePoint(
+      camera,
+      {
+        x: event.start_x + (event.end_x - event.start_x) * event.progress,
+        y: event.start_y + (event.end_y - event.start_y) * event.progress,
+        z: event.start_z + (event.end_z - event.start_z) * event.progress,
+      },
+      viewport,
+    );
+    if (!start || !end) continue;
+    context.save();
+    context.strokeStyle = event.ability_as_bullet ? "#c39af2" : "#ffe18a";
+    context.lineWidth = event.kind === "impact" ? 2.4 : 1.6;
+    context.shadowColor = context.strokeStyle;
+    context.shadowBlur = 7;
+    context.globalAlpha = event.alpha * (event.is_estimated_path ? 0.72 : 1);
+    if (event.is_estimated_path) context.setLineDash([4, 3]);
+    context.beginPath();
+    context.moveTo(start.x, start.y);
+    context.lineTo(end.x, end.y);
+    context.stroke();
+    context.restore();
+  }
+
+  for (const event of abilityEventsVisibleAtTime(currentAbilityEvents, timeSeconds)) {
+    const belongsToSelected = (event.actor_entity_index !== null &&
+      selectedEntityIds.has(event.actor_entity_index)) ||
+      (event.player_entity_index !== null &&
+        selectedEntityIds.has(event.player_entity_index));
+    if (!belongsToSelected) continue;
+    const point = projectPerspectivePoint(
+      camera,
+      { x: sample.x as number, y: sample.y as number, z: (sample.z ?? 0) + 25 },
+      viewport,
+    );
+    if (!point) continue;
+    context.save();
+    context.strokeStyle = "#c39af2";
+    context.lineWidth = 2;
+    context.globalAlpha = event.alpha;
+    context.beginPath();
+    context.arc(point.x, point.y, 13 + (1 - event.alpha) * 10, 0, Math.PI * 2);
+    context.stroke();
+    context.restore();
+  }
+
+  const selectedLabel = "PLAYER " + (selectedPlayerSlot + 1) +
+    " · HERO " + (sample.hero_id ?? "UNKNOWN");
+  playerFollowName.textContent = selectedLabel;
+  playerFollowStatus.textContent = hasRecordedCamera
+    ? "Recorded hero camera · " + formatReplayClock(timeSeconds)
+    : "Estimated facing direction · " + formatReplayClock(timeSeconds);
+  if (sample.is_stale) {
+    playerFollowStatus.textContent += " · LAST SEEN";
+  }
+  playerFollowSceneMessage.hidden = false;
+  playerFollowSceneMessage.textContent =
+    (hasRecordedCamera
+      ? "Recorded camera orientation"
+      : "Camera angle missing; orientation estimated from movement") +
+    " · Reconstructed from the minimap texture and replay entities; full game geometry and hero models are not in the replay sample.";
+}
+
 function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[index]?.time_seconds ?? 0): void {
   if (!deadlockMapAssetsReady || playerMapCanvas.hidden) return;
   const rect = playerMapCanvas.getBoundingClientRect();
