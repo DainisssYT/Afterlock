@@ -78,4 +78,5 @@ export interface TimedCampTimerSnapshot extends TimedReplaySnapshot {
 export function getCampTimersAtTime(
   snapshots: readonly TimedCampTimerSnapshot[],
   timeSeconds: number,
+  midBossPosition?: { x: number; y: number } | null,
 ): ReplayCampTimer[];
