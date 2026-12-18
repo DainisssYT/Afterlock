@@ -349,6 +349,7 @@ let selectedPlayerSlot: number | null = null;
 let currentMapPlayerHitTargets: PlayerMapHitTarget[] = [];
 let playerFollowPanelDragPointer: number | null = null;
 let playerFollowPanelDragOffset = { x: 0, y: 0 };
+let playerFollowRestorePosition: { left: number; top: number } | null = null;
 let lastSeenMapObjectMarkers = 0;
 let campTimerDataAvailable = false;
 let replayElevationBaselineZ: number | null = null;
@@ -2186,6 +2187,7 @@ function setPlayerFollowPanelPosition(left: number, top: number): void {
 
 function openPlayerFollowPanel(slot: number): void {
   selectedPlayerSlot = slot;
+  playerFollowRestorePosition = null;
   playerFollowPanel.hidden = false;
   playerFollowPanel.classList.remove("is-expanded", "is-minimized");
   playerFollowPanel.style.left = "";
@@ -2202,6 +2204,7 @@ function openPlayerFollowPanel(slot: number): void {
 
 function closePlayerFollowPanel(redrawMap = true): void {
   selectedPlayerSlot = null;
+  playerFollowRestorePosition = null;
   playerFollowPanel.hidden = true;
   playerFollowPanel.classList.remove("is-expanded", "is-minimized");
   playerFollowPanel.style.left = "";
@@ -2224,6 +2227,11 @@ function togglePlayerFollowExpanded(): void {
   playerFollowMinimizeButton.setAttribute("aria-pressed", "false");
 
   const expanded = !playerFollowPanel.classList.contains("is-expanded");
+  if (expanded) {
+    playerFollowRestorePosition = playerFollowPanel.style.left !== ""
+      ? { left: playerFollowPanel.offsetLeft, top: playerFollowPanel.offsetTop }
+      : null;
+  }
   playerFollowPanel.classList.toggle("is-expanded", expanded);
   playerFollowExpandButton.textContent = expanded ? "↙" : "⤢";
   playerFollowExpandButton.setAttribute(
@@ -2233,10 +2241,22 @@ function togglePlayerFollowExpanded(): void {
   playerFollowExpandButton.setAttribute("aria-pressed", String(expanded));
 
   if (expanded) {
+    if (playerFollowRestorePosition) {
+      setPlayerFollowPanelPosition(
+        playerFollowRestorePosition.left,
+        playerFollowRestorePosition.top,
+      );
+    } else {
+      playerFollowPanel.style.left = "";
+      playerFollowPanel.style.top = "";
+      playerFollowPanel.style.right = "";
+    }
+  } else if (playerFollowRestorePosition) {
     setPlayerFollowPanelPosition(
-      (dropTarget.clientWidth - playerFollowPanel.offsetWidth) / 2,
-      (dropTarget.clientHeight - playerFollowPanel.offsetHeight) / 2,
+      playerFollowRestorePosition.left,
+      playerFollowRestorePosition.top,
     );
+    playerFollowRestorePosition = null;
   } else {
     playerFollowPanel.style.left = "";
     playerFollowPanel.style.top = "";
