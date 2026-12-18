@@ -2,17 +2,17 @@
 import type { ReplayPlayerPosition, TimedReplaySnapshot } from "./replay-playback.js";
 
 export interface PlayerPerspectiveSample extends ReplayPlayerPosition {
-  entity_index?: number | null;
-  controller_entity_index?: number | null;
-  hero_id?: number | null;
+  entity_index: number | null;
+  controller_entity_index: number | null;
+  hero_id: number | null;
   z: number | null;
   camera_pitch: number | null;
   camera_yaw: number | null;
   camera_roll: number | null;
   camera_height: number | null;
-  health?: number | null;
-  max_health?: number | null;
-  is_stale?: boolean;
+  health: number | null;
+  max_health: number | null;
+  is_stale: boolean;
 }
 export function interpolatePlayerPerspective(
   snapshots: readonly (TimedReplaySnapshot & { players: readonly PlayerPerspectiveSample[] })[],
