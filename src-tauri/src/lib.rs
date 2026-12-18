@@ -147,14 +147,14 @@ struct MapObjectSample {
     max_health: Option<i64>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Clone)]
 struct MapObjectSnapshot {
     tick: i32,
     time_seconds: f64,
     objects: Vec<MapObjectSample>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Clone)]
 struct MapObjectSnapshotBatch {
     inspection_id: u64,
     chunk_index: u64,
