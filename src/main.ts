@@ -1584,7 +1584,7 @@ function drawPerspectiveGround(
   const forwardY = Math.sin(yaw);
   const rightX = -Math.sin(yaw);
   const rightY = Math.cos(yaw);
-  const groundZ = camera.z - (Number.isFinite(camera.camera_height) ? camera.camera_height : 64);
+  const groundZ = camera.z - (typeof camera.camera_height === "number" && Number.isFinite(camera.camera_height) ? camera.camera_height : 64);
   const expanded = playerFollowPanel.classList.contains("is-expanded");
   const rows = expanded ? 18 : 12;
   const columns = expanded ? 14 : 10;
