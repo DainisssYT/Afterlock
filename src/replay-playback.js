@@ -88,6 +88,57 @@ export function advanceReplayTime(currentTime, elapsedWallSeconds, speed, endTim
   return Math.min(endTime, Math.max(0, currentTime) + elapsedWallSeconds * speed);
 }
 
+
+
+const BREAKABLE_STATIC_KINDS = new Set([
+  "wooden_crate",
+  "metal_crate",
+  "crate",
+  "golden_statue",
+  "breakable",
+]);
+
+// Map asset placements and replay entity origins can differ slightly. Only
+// match a nearby breakable placement, choosing the closest remaining marker.
+export function visibleStaticMapMarkers(markers, destroyedProps, timeSeconds, maxDistance = 256) {
+  if (!Array.isArray(markers) || markers.length === 0 ||
+      !Array.isArray(destroyedProps) || destroyedProps.length === 0 ||
+      !Number.isFinite(timeSeconds) || !Number.isFinite(maxDistance) || maxDistance < 0) {
+    return Array.isArray(markers) ? markers : [];
+  }
+
+  const candidates = markers
+    .map((marker, index) => ({ marker, index }))
+    .filter(({ marker }) => BREAKABLE_STATIC_KINDS.has(marker?.kind) &&
+      Number.isFinite(marker.x) && Number.isFinite(marker.y));
+  const removed = new Set();
+  const maxDistanceSquared = maxDistance * maxDistance;
+  const events = destroyedProps
+    .filter(event => Number.isFinite(event?.time_seconds) &&
+      event.time_seconds <= timeSeconds &&
+      Number.isFinite(event.x) && Number.isFinite(event.y))
+    .slice()
+    .sort((left, right) => left.time_seconds - right.time_seconds);
+
+  for (const event of events) {
+    let nearest = -1;
+    let nearestDistanceSquared = maxDistanceSquared;
+    for (const { marker, index } of candidates) {
+      if (removed.has(index)) continue;
+      const dx = marker.x - event.x;
+      const dy = marker.y - event.y;
+      const distanceSquared = dx * dx + dy * dy;
+      if (distanceSquared <= nearestDistanceSquared) {
+        nearest = index;
+        nearestDistanceSquared = distanceSquared;
+      }
+    }
+    if (nearest >= 0) removed.add(nearest);
+  }
+
+  return markers.filter((_marker, index) => !removed.has(index));
+}
+
 function hasPosition(player) {
   return player && Number.isFinite(player.x) && Number.isFinite(player.y);
 }
