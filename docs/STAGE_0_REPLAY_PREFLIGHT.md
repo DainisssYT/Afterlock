@@ -153,3 +153,14 @@ Death markers retain only victim coordinates and tick/time. They are drawn only 
 The map API's client-version identifier is deliberately not equated with the replay header build number. The latest known map asset version is used and labelled as such; old/new geometry placement changes may therefore remain possible.
 
 **Still not claimed as validated:** installed-app rendering, exact world-to-map alignment for all entities, team/hero interpretation, all health values, exact death coordinates, camp timer indexing, wood-versus-metal crate match, statue pickup semantics, tunnel/floor height thresholds, and actual prop disappearance timestamps. The originally supplied `test0.dem` is not present in the current working session, so these checks require the replay to be uploaded again and compared against the in-game view.
+
+## Replay combat overlays (current PR branch)
+
+The map also reads replay combat messages locally:
+
+- Gunfire starts from the recorded `CMsgFireBullets` origin and shooter entity. When a recorded target point is present, the tracer uses that endpoint. When it is absent, Afterlock may derive a direction/range endpoint from the recorded angles and range; those paths are dashed to distinguish them from exact target coordinates.
+- `CMsgBulletImpact` events draw the recorded trace segment to the impact point and show the damage value carried by that event when present. The short animation is a replay-time visualization of the recorded event, not a reconstruction of every rendered bullet particle.
+- Ability overlays use the important-ability-used notification (with the ability name where supplied) and ability contact/impact notifications (with numeric ability IDs where supplied). They are separate from ordinary gunfire and have independent map-layer controls.
+- Events are associated with sampled anonymous hero pawn/controller entity indices. Events that cannot be matched to one of the replay's sampled player entities are not displayed as hero actions.
+
+**Coverage limitation:** these messages are not a guarantee that every projectile, bullet tick, ability cast, or ability animation is represented. In particular, the important-ability event is selective and the contact notification is not necessarily a cast event. Compare the overlays with the original replay before treating them as a complete combat log. The user-supplied test replay is not available in the active session, so exact coverage and visual alignment still require native replay validation.
