@@ -1570,7 +1570,7 @@ function drawPerspectiveTextureTriangle(
 
 function drawPerspectiveGround(
   context: CanvasRenderingContext2D,
-  camera: { x: number; y: number; z: number; camera_pitch: number; camera_yaw: number },
+  camera: { x: number; y: number; z: number; camera_pitch: number; camera_yaw: number; camera_height?: number },
   viewport: { width: number; height: number },
 ): void {
   const image = playerMapBaseImage;
@@ -2040,6 +2040,7 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
   context.clearRect(0, 0, rect.width, rect.height);
   const viewport = updateMapArtLayout(rect.width, rect.height);
   if (!viewport) return;
+  currentMapPlayerHitTargets = [];
   const snapshot = currentPlayerSnapshots[index];
   const displayedPlayers = interpolatePlayerPositions(currentPlayerSnapshots, timeSeconds);
 
@@ -2086,6 +2087,7 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
     const colour = PLAYER_COLOURS[player.slot % PLAYER_COLOURS.length];
     const shape = teamShape(player.team_num);
     const elevationScale = scaleForElevation(player.z, replayElevationBaselineZ);
+    currentMapPlayerHitTargets.push({ slot: player.slot, x: point.x, y: point.y });
     context.save();
     context.globalAlpha = player.is_stale ? 0.38 : 1;
     context.translate(point.x, point.y);
@@ -2127,6 +2129,21 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
     context.font = "700 11px Inter, sans-serif";
     context.textAlign = "left";
     context.fillText("P" + (player.slot + 1), 12, -9);
+    if (player.slot === selectedPlayerSlot) {
+      context.shadowColor = "#ffffff";
+      context.shadowBlur = 12;
+      context.strokeStyle = "#ffffff";
+      context.lineWidth = 2.5;
+      context.beginPath();
+      context.arc(0, 0, 15, 0, Math.PI * 2);
+      context.stroke();
+      context.shadowBlur = 0;
+      context.strokeStyle = "rgba(255,255,255,0.72)";
+      context.lineWidth = 1;
+      context.beginPath();
+      context.arc(0, 0, 19, 0, Math.PI * 2);
+      context.stroke();
+    }
     context.restore();
     context.save();
     context.globalAlpha = player.is_stale ? 0.38 : 1;
@@ -2150,6 +2167,7 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
     context.fillText("No active player coordinates at this timestamp", viewport.x + 23, viewport.y + 37);
   }
   context.restore();
+  renderPlayerPerspective(timeSeconds);
 }
 
 
