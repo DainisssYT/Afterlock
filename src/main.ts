@@ -59,6 +59,7 @@ interface MapObjectSample {
   entity_serial: number;
   kind: string;
   team_num: number | null;
+  is_stale: boolean;
   x: number;
   y: number;
   z: number;
@@ -1001,12 +1002,15 @@ function drawMapObjects(
       colour = "#83c98d";
     }
     const scale = scaleForElevation(object.z, replayElevationBaselineZ);
+    context.save();
+    context.globalAlpha = object.is_stale ? 0.38 : 1;
     drawMapSymbol(context, point.x, point.y, object.kind, colour, scale);
     const showObjectiveHealth = ["guardian", "walker", "base_guardian", "shrine", "patron", "mid_boss", "sinners_sacrifice"].includes(object.kind);
     drawMapHealthBar(
       context, point.x, point.y + 10 * scale,
       object.health, object.max_health, 17 * scale, showObjectiveHealth,
     );
+    context.restore();
     drawn += 1;
   }
 
