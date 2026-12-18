@@ -72,6 +72,12 @@ interface MapObjectSnapshot {
   objects: MapObjectSample[];
 }
 
+interface PlayerSnapshotBatch {
+  inspection_id: number;
+  chunk_index: number;
+  snapshots: PlayerSnapshot[];
+}
+
 interface MapObjectSnapshotBatch {
   inspection_id: number;
   chunk_index: number;
@@ -137,8 +143,9 @@ interface ReplayPreflightReport {
   event_kinds: CountRow[];
   entity_fields: EntityFieldRow[];
   event_fields: EventFieldRow[];
-  player_snapshots: PlayerSnapshot[];
   inspection_id: number;
+  player_snapshot_count: number;
+  player_batch_count: number;
   map_object_snapshot_count: number;
   map_object_batch_count: number;
   urn_tracking_available: boolean;
@@ -243,10 +250,11 @@ let currentPlayerSnapshots: PlayerSnapshot[] = [];
 let currentMapObjectSnapshots: MapObjectSnapshot[] = [];
 let nextInspectionId = 0;
 let activeInspectionId = 0;
+let playerSampleBatches = new Map<number, PlayerSnapshot[]>();
 let mapObjectSampleBatches = new Map<number, MapObjectSnapshot[]>();
-let mapObjectChunkWaiter: (() => void) | null = null;
-let mapObjectSamplesListenerReady: Promise<void> = Promise.resolve();
-let mapObjectSamplesListenerError: string | null = null;
+let replaySampleChunkWaiter: (() => void) | null = null;
+let replaySamplesListenersReady: Promise<void> = Promise.resolve();
+let replaySamplesListenerError: string | null = null;
 let currentStaticMapMarkers: StaticMapMarker[] = [];
 let currentStaticObjectiveMarkers: Array<{ kind: string; x: number; y: number; team: number | null }> = [];
 let staticMapEntityDataAvailable = false;
@@ -334,61 +342,82 @@ function showError(message: string): void {
   showToast(message);
 }
 
-async function waitForMapObjectSampleBatches(
+async function waitForReplaySampleBatches(
   inspectionId: number,
-  expectedBatchCount: number,
+  expectedPlayerBatchCount: number,
+  expectedMapObjectBatchCount: number,
+  expectedPlayerSnapshotCount: number,
+  expectedMapObjectSnapshotCount: number,
 ): Promise<void> {
-  if (!Number.isSafeInteger(expectedBatchCount) || expectedBatchCount < 0) {
-    throw new Error("The replay inspector returned an invalid map-sample batch count.");
+  const validCount = (value: number): boolean =>
+    Number.isSafeInteger(value) && value >= 0;
+  if (![expectedPlayerBatchCount, expectedMapObjectBatchCount,
+    expectedPlayerSnapshotCount, expectedMapObjectSnapshotCount].every(validCount)) {
+    throw new Error("The replay inspector returned invalid sample batch counts.");
   }
 
-  const allBatchesReceived = (): boolean => {
-    if (mapObjectSampleBatches.size !== expectedBatchCount) return false;
-    for (let index = 0; index < expectedBatchCount; index += 1) {
-      if (!mapObjectSampleBatches.has(index)) return false;
+  const hasEveryBatch = <T>(batches: Map<number, T[]>, expectedCount: number): boolean => {
+    if (batches.size !== expectedCount) return false;
+    for (let index = 0; index < expectedCount; index += 1) {
+      if (!batches.has(index)) return false;
     }
     return true;
   };
 
+  const allBatchesReceived = (): boolean =>
+    hasEveryBatch(playerSampleBatches, expectedPlayerBatchCount) &&
+    hasEveryBatch(mapObjectSampleBatches, expectedMapObjectBatchCount);
+
   if (!allBatchesReceived()) {
     await new Promise<void>((resolve, reject) => {
       const timeout = window.setTimeout(() => {
-        mapObjectChunkWaiter = null;
+        replaySampleChunkWaiter = null;
         reject(new Error(
-          "Timed out receiving the replay map samples. The report was not loaded with incomplete map data.",
+          "Timed out receiving replay samples. The report was not loaded with incomplete timeline data.",
         ));
       }, 60_000);
 
       const checkReceivedBatches = (): void => {
         if (inspectionId !== activeInspectionId) {
           window.clearTimeout(timeout);
-          mapObjectChunkWaiter = null;
-          reject(new Error("Replay inspection was superseded before map samples were received."));
+          replaySampleChunkWaiter = null;
+          reject(new Error("Replay inspection was superseded before its samples were received."));
           return;
         }
         if (allBatchesReceived()) {
           window.clearTimeout(timeout);
-          mapObjectChunkWaiter = null;
+          replaySampleChunkWaiter = null;
           resolve();
         }
       };
 
-      mapObjectChunkWaiter = checkReceivedBatches;
+      replaySampleChunkWaiter = checkReceivedBatches;
       checkReceivedBatches();
     });
   }
 
   if (inspectionId !== activeInspectionId) {
-    throw new Error("Replay inspection was superseded before map samples were received.");
+    throw new Error("Replay inspection was superseded before its samples were received.");
   }
-  if (mapObjectSampleBatches.size !== expectedBatchCount) {
-    throw new Error("The replay inspector returned an incomplete set of map-sample batches.");
+  if (!allBatchesReceived()) {
+    throw new Error("The replay inspector returned an incomplete set of sample batches.");
   }
 
+  currentPlayerSnapshots = [...playerSampleBatches.entries()]
+    .sort(([left], [right]) => left - right)
+    .flatMap(([, snapshots]) => snapshots);
   currentMapObjectSnapshots = [...mapObjectSampleBatches.entries()]
     .sort(([left], [right]) => left - right)
     .flatMap(([, snapshots]) => snapshots);
+  playerSampleBatches.clear();
   mapObjectSampleBatches.clear();
+
+  if (currentPlayerSnapshots.length !== expectedPlayerSnapshotCount ||
+      currentMapObjectSnapshots.length !== expectedMapObjectSnapshotCount) {
+    currentPlayerSnapshots = [];
+    currentMapObjectSnapshots = [];
+    throw new Error("The replay inspector's sample counts did not match the streamed timeline data.");
+  }
 }
 
 function addTableRows(
@@ -1346,7 +1375,7 @@ function renderReport(report: ReplayPreflightReport): void {
   matchContext.textContent = "REPLAY SCAN COMPLETE";
   setStatus(
     "Scanned in " + (report.parse_duration_ms / 1000).toFixed(1) + "s. " +
-      report.player_snapshots.length.toLocaleString() + " player snapshots and " +
+      report.player_snapshot_count.toLocaleString() + " player snapshots and " +
       report.field_sample_count.toLocaleString() + " field samples collected.",
   );
 
@@ -1394,7 +1423,6 @@ function renderReport(report: ReplayPreflightReport): void {
     report.event_fields,
   );
 
-  currentPlayerSnapshots = report.player_snapshots;
   urnTrackingAvailable = report.urn_tracking_available === true;
   invalidatePlayerTrailCache();
   replayTickIntervalSeconds = Number.isFinite(report.tick_interval_seconds) && report.tick_interval_seconds > 0
@@ -1464,19 +1492,27 @@ async function inspectReplay(path: string): Promise<void> {
 
   const inspectionId = ++nextInspectionId;
   activeInspectionId = inspectionId;
+  playerSampleBatches.clear();
   mapObjectSampleBatches.clear();
+  currentPlayerSnapshots = [];
   currentMapObjectSnapshots = [];
 
   try {
-    await mapObjectSamplesListenerReady;
-    if (mapObjectSamplesListenerError) {
-      throw new Error(mapObjectSamplesListenerError);
+    await replaySamplesListenersReady;
+    if (replaySamplesListenerError) {
+      throw new Error(replaySamplesListenerError);
     }
     const report = await invoke<ReplayPreflightReport>("inspect_replay", { path, inspectionId });
     if (report.inspection_id !== inspectionId) {
       throw new Error("The replay inspector returned a mismatched inspection identifier.");
     }
-    await waitForMapObjectSampleBatches(inspectionId, report.map_object_batch_count);
+    await waitForReplaySampleBatches(
+      inspectionId,
+      report.player_batch_count,
+      report.map_object_batch_count,
+      report.player_snapshot_count,
+      report.map_object_snapshot_count,
+    );
     renderReport(report);
   } catch (error) {
     const message = typeof error === "string" ? error : String(error);
@@ -1490,7 +1526,9 @@ function clearReplay(): void {
   stopPlayback();
   currentPlayerSnapshots = [];
   currentMapObjectSnapshots = [];
+  playerSampleBatches.clear();
   mapObjectSampleBatches.clear();
+  replaySampleChunkWaiter?.();
   currentSnapshotIndex = 0;
   invalidatePlayerTrailCache();
   mapLoadGeneration += 1;
@@ -1617,9 +1655,20 @@ if ("__TAURI_INTERNALS__" in window) {
       setStatus("File drag-and-drop could not be initialised.");
     });
 
-  mapObjectSamplesListenerReady = listen<MapObjectSnapshotBatch>(
-    "replay-map-object-samples",
-    (event) => {
+  replaySamplesListenersReady = Promise.all([
+    listen<PlayerSnapshotBatch>("replay-player-samples", (event) => {
+      const batch = event.payload;
+      if (!isBusy || batch.inspection_id !== activeInspectionId ||
+          !Number.isSafeInteger(batch.chunk_index) || batch.chunk_index < 0 ||
+          !Array.isArray(batch.snapshots)) {
+        return;
+      }
+      if (!playerSampleBatches.has(batch.chunk_index)) {
+        playerSampleBatches.set(batch.chunk_index, batch.snapshots);
+        replaySampleChunkWaiter?.();
+      }
+    }),
+    listen<MapObjectSnapshotBatch>("replay-map-object-samples", (event) => {
       const batch = event.payload;
       if (!isBusy || batch.inspection_id !== activeInspectionId ||
           !Number.isSafeInteger(batch.chunk_index) || batch.chunk_index < 0 ||
@@ -1628,11 +1677,11 @@ if ("__TAURI_INTERNALS__" in window) {
       }
       if (!mapObjectSampleBatches.has(batch.chunk_index)) {
         mapObjectSampleBatches.set(batch.chunk_index, batch.snapshots);
-        mapObjectChunkWaiter?.();
+        replaySampleChunkWaiter?.();
       }
-    },
-  ).then(() => undefined).catch((error: unknown) => {
-    mapObjectSamplesListenerError = "Could not initialise map-sample streaming: " +
+    }),
+  ]).then(() => undefined).catch((error: unknown) => {
+    replaySamplesListenerError = "Could not initialise replay sample streaming: " +
       (error instanceof Error ? error.message : String(error));
   });
 
