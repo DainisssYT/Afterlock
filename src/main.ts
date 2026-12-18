@@ -72,6 +72,12 @@ interface MapObjectSnapshot {
   objects: MapObjectSample[];
 }
 
+interface MapObjectSnapshotBatch {
+  inspection_id: number;
+  chunk_index: number;
+  snapshots: MapObjectSnapshot[];
+}
+
 interface StaticMapEntity {
   position: [number, number, number];
   kind?: string | null;
@@ -132,7 +138,9 @@ interface ReplayPreflightReport {
   entity_fields: EntityFieldRow[];
   event_fields: EventFieldRow[];
   player_snapshots: PlayerSnapshot[];
-  map_object_snapshots: MapObjectSnapshot[];
+  inspection_id: number;
+  map_object_snapshot_count: number;
+  map_object_batch_count: number;
   urn_tracking_available: boolean;
   map_object_sample_interval_ticks: number;
   tick_interval_seconds: number;
@@ -233,6 +241,12 @@ const PLAYER_COLOURS = [
 let isBusy = false;
 let currentPlayerSnapshots: PlayerSnapshot[] = [];
 let currentMapObjectSnapshots: MapObjectSnapshot[] = [];
+let nextInspectionId = 0;
+let activeInspectionId = 0;
+let mapObjectSampleBatches = new Map<number, MapObjectSnapshot[]>();
+let mapObjectChunkWaiter: (() => void) | null = null;
+let mapObjectSamplesListenerReady: Promise<void> = Promise.resolve();
+let mapObjectSamplesListenerError: string | null = null;
 let currentStaticMapMarkers: StaticMapMarker[] = [];
 let currentStaticObjectiveMarkers: Array<{ kind: string; x: number; y: number; team: number | null }> = [];
 let staticMapEntityDataAvailable = false;
@@ -318,6 +332,58 @@ function showError(message: string): void {
   matchContext.textContent = "REPLAY NOT LOADED";
   setStatus(message);
   showToast(message);
+}
+
+async function waitForMapObjectSampleBatches(
+  inspectionId: number,
+  expectedBatchCount: number,
+): Promise<void> {
+  if (!Number.isSafeInteger(expectedBatchCount) || expectedBatchCount < 0) {
+    throw new Error("The replay inspector returned an invalid map-sample batch count.");
+  }
+
+  const allBatchesReceived = (): boolean =>
+    mapObjectSampleBatches.size >= expectedBatchCount;
+
+  if (!allBatchesReceived()) {
+    await new Promise<void>((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        mapObjectChunkWaiter = null;
+        reject(new Error(
+          "Timed out receiving the replay map samples. The report was not loaded with incomplete map data.",
+        ));
+      }, 60_000);
+
+      const checkReceivedBatches = (): void => {
+        if (inspectionId !== activeInspectionId) {
+          window.clearTimeout(timeout);
+          mapObjectChunkWaiter = null;
+          reject(new Error("Replay inspection was superseded before map samples were received."));
+          return;
+        }
+        if (allBatchesReceived()) {
+          window.clearTimeout(timeout);
+          mapObjectChunkWaiter = null;
+          resolve();
+        }
+      };
+
+      mapObjectChunkWaiter = checkReceivedBatches;
+      checkReceivedBatches();
+    });
+  }
+
+  if (inspectionId !== activeInspectionId) {
+    throw new Error("Replay inspection was superseded before map samples were received.");
+  }
+  if (mapObjectSampleBatches.size !== expectedBatchCount) {
+    throw new Error("The replay inspector returned an incomplete set of map-sample batches.");
+  }
+
+  currentMapObjectSnapshots = [...mapObjectSampleBatches.entries()]
+    .sort(([left], [right]) => left - right)
+    .flatMap(([, snapshots]) => snapshots);
+  mapObjectSampleBatches.clear();
 }
 
 function addTableRows(
@@ -1324,7 +1390,6 @@ function renderReport(report: ReplayPreflightReport): void {
   );
 
   currentPlayerSnapshots = report.player_snapshots;
-  currentMapObjectSnapshots = Array.isArray(report.map_object_snapshots) ? report.map_object_snapshots : [];
   urnTrackingAvailable = report.urn_tracking_available === true;
   invalidatePlayerTrailCache();
   replayTickIntervalSeconds = Number.isFinite(report.tick_interval_seconds) && report.tick_interval_seconds > 0
@@ -1392,8 +1457,21 @@ async function inspectReplay(path: string): Promise<void> {
 
   showBusy(fileName);
 
+  const inspectionId = ++nextInspectionId;
+  activeInspectionId = inspectionId;
+  mapObjectSampleBatches.clear();
+  currentMapObjectSnapshots = [];
+
   try {
-    const report = await invoke<ReplayPreflightReport>("inspect_replay", { path });
+    await mapObjectSamplesListenerReady;
+    if (mapObjectSamplesListenerError) {
+      throw new Error(mapObjectSamplesListenerError);
+    }
+    const report = await invoke<ReplayPreflightReport>("inspect_replay", { path, inspectionId });
+    if (report.inspection_id !== inspectionId) {
+      throw new Error("The replay inspector returned a mismatched inspection identifier.");
+    }
+    await waitForMapObjectSampleBatches(inspectionId, report.map_object_batch_count);
     renderReport(report);
   } catch (error) {
     const message = typeof error === "string" ? error : String(error);
@@ -1407,6 +1485,7 @@ function clearReplay(): void {
   stopPlayback();
   currentPlayerSnapshots = [];
   currentMapObjectSnapshots = [];
+  mapObjectSampleBatches.clear();
   currentSnapshotIndex = 0;
   invalidatePlayerTrailCache();
   mapLoadGeneration += 1;
@@ -1532,6 +1611,25 @@ if ("__TAURI_INTERNALS__" in window) {
     .catch(() => {
       setStatus("File drag-and-drop could not be initialised.");
     });
+
+  mapObjectSamplesListenerReady = listen<MapObjectSnapshotBatch>(
+    "replay-map-object-samples",
+    (event) => {
+      const batch = event.payload;
+      if (!isBusy || batch.inspection_id !== activeInspectionId ||
+          !Number.isSafeInteger(batch.chunk_index) || batch.chunk_index < 0 ||
+          !Array.isArray(batch.snapshots)) {
+        return;
+      }
+      if (!mapObjectSampleBatches.has(batch.chunk_index)) {
+        mapObjectSampleBatches.set(batch.chunk_index, batch.snapshots);
+        mapObjectChunkWaiter?.();
+      }
+    },
+  ).then(() => undefined).catch((error: unknown) => {
+    mapObjectSamplesListenerError = "Could not initialise map-sample streaming: " +
+      (error instanceof Error ? error.message : String(error));
+  });
 
   void listen<ReplayProgress>("replay-progress", (event) => {
     if (isBusy) {
