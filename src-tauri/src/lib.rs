@@ -120,6 +120,7 @@ struct PlayerSample {
     // Anonymous 0-based controller slot. Names and Steam IDs are never read.
     slot: u8,
     entity_index: Option<i32>,
+    controller_entity_index: Option<i32>,
     team_num: Option<i64>,
     hero_id: Option<i64>,
     x: Option<f32>,
@@ -262,6 +263,7 @@ struct AbilityMapEvent {
     // "notify" records an ability impact/contact notification.
     event_kind: &'static str,
     actor_entity_index: Option<i32>,
+    player_entity_index: Option<i32>,
     victim_entity_index: Option<i32>,
     ability_id: Option<u32>,
     ability_name: Option<String>,
@@ -808,8 +810,8 @@ fn inspect_replay_file(
                         tick: event.tick,
                         time_seconds: event_time,
                         event_kind: "used",
-                        actor_entity_index: boon::protobuf_handle_index(message.caster)
-                            .or_else(|| boon::protobuf_handle_index(message.player)),
+                        actor_entity_index: boon::protobuf_handle_index(message.caster),
+                        player_entity_index: boon::protobuf_handle_index(message.player),
                         victim_entity_index: None,
                         ability_id: None,
                         ability_name: message.ability_name.filter(|name| !name.trim().is_empty()),
@@ -824,6 +826,7 @@ fn inspect_replay_file(
                         time_seconds: event_time,
                         event_kind: "notify",
                         actor_entity_index: boon::protobuf_handle_index(message.attacker),
+                        player_entity_index: None,
                         victim_entity_index: boon::protobuf_handle_index(message.victim),
                         ability_id: message.ability_id,
                         ability_name: None,
@@ -1181,6 +1184,7 @@ fn inspect_replay_file(
                 players.push(PlayerSample {
                     slot,
                     entity_index: pawn.map(|player_pawn| player_pawn.index),
+                    controller_entity_index: Some(controller.index),
                     team_num,
                     hero_id: optional_i64(controller, controller_hero_id_key),
                     x: position.map(|xyz| xyz.0),
