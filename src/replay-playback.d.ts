@@ -35,6 +35,7 @@ export interface StaticMapMarker {
   team?: number | null;
 }
 export interface DestroyedMapPropEvent {
+  class_name?: string;
   time_seconds: number;
   x: number;
   y: number;
