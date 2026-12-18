@@ -688,7 +688,7 @@ fn inspect_replay_file(
             }
         }
 
-        if tick >= next_map_object_sample_tick {
+        if map_object_stream_error.is_none() && tick >= next_map_object_sample_tick {
             let mut objects = Vec::<MapObjectSample>::new();
             for (_, entity) in context.entities().iter() {
                 if !entity.active {
