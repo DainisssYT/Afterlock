@@ -15,6 +15,7 @@ export interface ReplayMapObject {
   y: number;
   z: number;
   team_num: number | null;
+  is_stale: boolean;
   health: number | null;
   max_health: number | null;
 }
@@ -73,6 +74,7 @@ export interface ReplayCampTimer {
 }
 export interface TimedCampTimerSnapshot extends TimedReplaySnapshot {
   game_time_seconds: number | null;
+  mid_boss_next_spawn_game_time?: number | null;
   camp_timers: readonly Omit<ReplayCampTimer, "seconds_until_spawn">[];
 }
 export function getCampTimersAtTime(
