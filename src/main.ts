@@ -43,6 +43,7 @@ interface PlayerSample {
   health: number | null;
   max_health: number | null;
   life_state: number | null;
+  is_stale: boolean;
   current_souls: number | null;
   spent_souls: number | null;
   carrying_urn: boolean;
@@ -1047,7 +1048,8 @@ function describeLoadedMapAssets(versionLabel: string): string {
   return "Deadlock game-file map assets v" + versionLabel +
     " via Deadlock API. Player X/Y uses the game's world-to-minimap transform. " +
     mapVersionStatus + " " + objectiveStatus + "; " + interactableStatus + ". " +
-    urnStatus + " " + campStatus + " " + deathStatus + " " + elevationStatus;
+    urnStatus + " " + campStatus + " " + deathStatus + " " + elevationStatus +
+    " Faded markers mean the replay entity was last seen outside the potentially visible set.";
 }
 
 async function fetchJson<T>(url: string): Promise<T> {
@@ -1375,6 +1377,7 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
     const shape = teamShape(player.team_num);
     const elevationScale = scaleForElevation(player.z, replayElevationBaselineZ);
     context.save();
+    context.globalAlpha = player.is_stale ? 0.38 : 1;
     context.translate(point.x, point.y);
     context.scale(elevationScale, elevationScale);
     if (player.carrying_urn) {
@@ -1571,7 +1574,7 @@ function renderPlayerSnapshot(index: number, keepPlaybackClock = false, renderMa
   for (const player of snapshot.players) {
     const row = document.createElement("tr");
     const values = [
-      "Player " + (player.slot + 1),
+      "Player " + (player.slot + 1) + (player.is_stale ? " (last seen)" : ""),
       formatSampleValue(player.team_num),
       formatSampleValue(player.hero_id),
       formatSampleValue(player.x, 1),
