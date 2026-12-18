@@ -46,3 +46,36 @@ export function visibleStaticMapMarkers<T extends StaticMapMarker>(
   timeSeconds: number,
   maxDistance?: number,
 ): T[];
+
+export interface PlayerDeathEvent {
+  tick: number;
+  time_seconds: number;
+  x: number;
+  y: number;
+  z: number | null;
+}
+export function estimateElevationBaseline(
+  playerSnapshots: readonly (TimedReplaySnapshot & { players: readonly { z: number | null }[] })[],
+): number | null;
+export function scaleForElevation(z: number | null, baseline: number | null): number;
+export function filterPlausibleDeathEvents(
+  events: readonly PlayerDeathEvent[],
+  playerSnapshots: readonly (TimedReplaySnapshot & { players: readonly ReplayPlayerPosition[] })[],
+  maxDistance?: number,
+): PlayerDeathEvent[];
+export interface ReplayCampTimer {
+  x: number;
+  y: number;
+  z: number;
+  is_mid_boss: boolean;
+  next_spawn_game_time: number | null;
+  seconds_until_spawn: number | null;
+}
+export interface TimedCampTimerSnapshot extends TimedReplaySnapshot {
+  game_time_seconds: number | null;
+  camp_timers: readonly Omit<ReplayCampTimer, "seconds_until_spawn">[];
+}
+export function getCampTimersAtTime(
+  snapshots: readonly TimedCampTimerSnapshot[],
+  timeSeconds: number,
+): ReplayCampTimer[];
