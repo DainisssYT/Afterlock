@@ -82,3 +82,50 @@ export function getCampTimersAtTime(
   timeSeconds: number,
   midBossPosition?: { x: number; y: number } | null,
 ): ReplayCampTimer[];
+
+export interface ReplayProjectileEvent {
+  tick: number;
+  time_seconds: number;
+  kind: "fire" | "impact";
+  start_x: number;
+  start_y: number;
+  start_z: number;
+  end_x: number;
+  end_y: number;
+  end_z: number;
+  shooter_entity_index: number | null;
+  shot_id: number | null;
+  bullet_count: number | null;
+  damage: number | null;
+  travel_time_seconds: number;
+  fired_from_gun: boolean;
+  ability_as_bullet: boolean;
+  is_estimated_path: boolean;
+}
+export interface VisibleReplayProjectileEvent extends ReplayProjectileEvent {
+  progress: number;
+  alpha: number;
+}
+export function projectilesVisibleAtTime(
+  events: readonly ReplayProjectileEvent[],
+  timeSeconds: number,
+): VisibleReplayProjectileEvent[];
+
+export interface ReplayAbilityEvent {
+  tick: number;
+  time_seconds: number;
+  event_kind: "used" | "notify";
+  actor_entity_index: number | null;
+  player_entity_index: number | null;
+  victim_entity_index: number | null;
+  ability_id: number | null;
+  ability_name: string | null;
+  status_impact: number | null;
+}
+export interface VisibleReplayAbilityEvent extends ReplayAbilityEvent {
+  alpha: number;
+}
+export function abilityEventsVisibleAtTime(
+  events: readonly ReplayAbilityEvent[],
+  timeSeconds: number,
+): VisibleReplayAbilityEvent[];
