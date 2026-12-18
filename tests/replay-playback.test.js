@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { advanceReplayTime, findSnapshotIndexAtOrBefore, interpolateMapObjects, interpolatePlayerPositions } from "../src/replay-playback.js";
+import { advanceReplayTime, findSnapshotIndexAtOrBefore, interpolateMapObjects, interpolatePlayerPositions, visibleStaticMapMarkers } from "../src/replay-playback.js";
 
 const snapshots = [0, 1, 2, 4, 7].map(time_seconds => ({ time_seconds }));
 
@@ -138,4 +138,47 @@ test("playback speed scales replay seconds independently of display frames", () 
   assert.equal(advanceReplayTime(10, 0.5, 0.5, 100), 10.25);
   assert.equal(advanceReplayTime(99.9, 0.5, 2, 100), 100);
   assert.throws(() => advanceReplayTime(0, 0.1, 0, 1), RangeError);
+});
+
+
+test("static breakable markers disappear at the confirmed replay destruction time", () => {
+  const markers = [
+    { kind: "wooden_crate", x: 100, y: 200 },
+    { kind: "metal_crate", x: 500, y: 600 },
+    { kind: "golden_statue", x: 900, y: 1000 },
+  ];
+  const destroyed = [
+    { time_seconds: 10, x: 100, y: 200 },
+    { time_seconds: 20, x: 900, y: 1000 },
+  ];
+
+  assert.deepEqual(visibleStaticMapMarkers(markers, destroyed, 9.99), markers);
+  assert.deepEqual(visibleStaticMapMarkers(markers, destroyed, 10), [markers[1], markers[2]]);
+  assert.deepEqual(visibleStaticMapMarkers(markers, destroyed, 30), [markers[1]]);
+});
+
+test("one destruction event removes only its nearest matching static prop", () => {
+  const markers = [
+    { kind: "wooden_crate", x: 100, y: 100 },
+    { kind: "wooden_crate", x: 120, y: 100 },
+    { kind: "shop", x: 105, y: 105 },
+  ];
+  const visible = visibleStaticMapMarkers(markers, [
+    { time_seconds: 1, x: 118, y: 101 },
+  ], 2);
+
+  assert.deepEqual(visible, [markers[0], markers[2]]);
+});
+
+test("destruction events do not remove unrelated interactables or distant props", () => {
+  const markers = [
+    { kind: "shop", x: 10, y: 10 },
+    { kind: "wooden_crate", x: 1000, y: 1000 },
+  ];
+  const visible = visibleStaticMapMarkers(markers, [
+    { time_seconds: 1, x: 10, y: 10 },
+    { time_seconds: 1, x: 5000, y: 5000 },
+  ], 2);
+
+  assert.deepEqual(visible, markers);
 });
