@@ -318,7 +318,6 @@ let currentReplayMapName = "";
 let currentReplayBuildNumber = "";
 let deadlockMapRadius = 0;
 let deadlockMapAssetVersion: number | null = null;
-let mapAssetVersionMatchesReplay = false;
 let deadlockMapAssetsReady = false;
 let deadlockMapAssetsPromise: Promise<void> | null = null;
 let mapLoadGeneration = 0;
@@ -1013,10 +1012,8 @@ function describeLoadedMapAssets(versionLabel: string): string {
     ? currentStaticMapMarkers.length.toLocaleString() + " static interactable/camp locations"
     : "static interactable positions unavailable in this asset build";
   const urnStatus = urnTrackingAvailable ? "Urn carrier tracking available" : "Urn carrier tracking unavailable (Boon data catalog missing)";
-  const mapVersionStatus = mapAssetVersionMatchesReplay
-    ? "Map asset client version matches the replay build number."
-    : "Replay build " + (currentReplayBuildNumber || "unknown") +
-      " has no exact client-version match; latest available map assets are used, so some placements may differ.";
+  const mapVersionStatus = "Replay header build " + (currentReplayBuildNumber || "unknown") +
+    " is shown separately; it is not assumed to equal the map API's client-version number. Latest available map assets are used, so some placements may differ.";
   const campStatus = campTimerDataAvailable
     ? "Neutral-camp and Mid-Boss timer vectors were found in this replay."
     : "Neutral-camp spawn timer vectors were not available in this replay.";
@@ -1104,7 +1101,7 @@ async function loadDeadlockMapAssets(): Promise<void> {
     playerMapCanvas.hidden = false;
     mapLoadMessage.hidden = true;
     syncMapArtLayerVisibility();
-    mapPreviewBadge.textContent = mapAssetVersionMatchesReplay ? "MAP VERSION MATCH" : "MAP VERSION FALLBACK";
+    mapPreviewBadge.textContent = "LATEST MAP ASSETS";
     const versionLabel = deadlockMapAssetVersion === null ? "latest" : String(deadlockMapAssetVersion);
     mapSourceText.textContent = describeLoadedMapAssets(versionLabel);
     renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
@@ -1119,23 +1116,16 @@ async function loadDeadlockMapAssets(): Promise<void> {
 
   deadlockMapAssetsPromise = (async () => {
     let clientVersion: number | null = null;
-    mapAssetVersionMatchesReplay = false;
     try {
       const versions = await fetchJson<number[]>(DEADLOCK_ASSET_API + "/client-versions");
       if (!isCurrentMapLoad(loadGeneration, mapLoadGeneration)) return;
       if (Array.isArray(versions)) {
         const valid = versions.filter((version) => Number.isSafeInteger(version) && version > 0)
           .sort((a, b) => a - b);
-        const replayBuild = Number(currentReplayBuildNumber);
-        if (Number.isSafeInteger(replayBuild) && valid.includes(replayBuild)) {
-          clientVersion = replayBuild;
-          mapAssetVersionMatchesReplay = true;
-        } else {
-          clientVersion = valid.length > 0 ? valid[valid.length - 1] : null;
-        }
+        clientVersion = valid.length > 0 ? valid[valid.length - 1] : null;
       }
     } catch {
-      // The map endpoint defaults to latest; this is explicitly marked as a fallback.
+      // The map endpoint defaults to latest; the UI labels this as an unverified version.
     }
 
     const mapUrl = buildMapEndpointUrl(DEADLOCK_ASSET_API, clientVersion);
@@ -1185,7 +1175,7 @@ async function loadDeadlockMapAssets(): Promise<void> {
     playerMapArt.hidden = false;
     playerMapCanvas.hidden = false;
     mapLoadMessage.hidden = true;
-    mapPreviewBadge.textContent = mapAssetVersionMatchesReplay ? "MAP VERSION MATCH" : "MAP VERSION FALLBACK";
+    mapPreviewBadge.textContent = "LATEST MAP ASSETS";
     const versionLabel = clientVersion === null ? "latest" : String(clientVersion);
     mapSourceText.textContent = describeLoadedMapAssets(versionLabel);
     renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
@@ -1558,13 +1548,6 @@ function renderPlayerSnapshot(index: number, keepPlaybackClock = false, renderMa
 
   for (const player of snapshot.players) {
     const row = document.createElement("tr");
-    const lifeStateLabel = player.life_state === null ? "—"
-      : player.life_state === 0 ? "Alive"
-      : player.life_state === 1 ? "Dying"
-      : player.life_state === 2 ? "Dead"
-      : player.life_state === 3 ? "Respawnable"
-      : player.life_state === 4 ? "Respawning"
-      : String(player.life_state);
     const values = [
       "Player " + (player.slot + 1),
       formatSampleValue(player.team_num),
@@ -1574,7 +1557,7 @@ function renderPlayerSnapshot(index: number, keepPlaybackClock = false, renderMa
       formatSampleValue(player.z, 1),
       formatSampleValue(player.health),
       formatSampleValue(player.max_health),
-      lifeStateLabel,
+      formatSampleValue(player.life_state),
       formatSampleValue(player.current_souls),
       formatSampleValue(player.spent_souls),
     ];
@@ -1667,7 +1650,6 @@ function renderReport(report: ReplayPreflightReport): void {
   mapLoadGeneration += 1;
   deadlockMapAssetsPromise = null;
   currentReplayMapName = report.map_name || "";
-  mapAssetVersionMatchesReplay = false;
   playerMapArt.hidden = true;
   playerMapCanvas.hidden = true;
   playerMapOverlay.hidden = false;
@@ -1738,7 +1720,6 @@ async function inspectReplay(path: string): Promise<void> {
   campTimerDataAvailable = false;
   replayElevationBaselineZ = null;
   currentReplayBuildNumber = "";
-  mapAssetVersionMatchesReplay = false;
 
   try {
     await replaySamplesListenersReady;
@@ -1770,7 +1751,6 @@ async function inspectReplay(path: string): Promise<void> {
     campTimerDataAvailable = false;
     replayElevationBaselineZ = null;
     currentReplayBuildNumber = "";
-    mapAssetVersionMatchesReplay = false;
     const message = typeof error === "string" ? error : String(error);
     showError(message || "Replay inspection failed.");
   }
@@ -1787,7 +1767,6 @@ function clearReplay(): void {
   campTimerDataAvailable = false;
   replayElevationBaselineZ = null;
   currentReplayBuildNumber = "";
-  mapAssetVersionMatchesReplay = false;
   playerSampleBatches.clear();
   mapObjectSampleBatches.clear();
   replaySampleChunkWaiter?.();
