@@ -1084,7 +1084,7 @@ function syncMapArtLayerVisibility(): void {
     const key = input.dataset.mapArtLayer as keyof typeof mapArtLayerVisibility | undefined;
     if (!key || !(key in mapArtLayerVisibility)) return;
     input.disabled = key === "tunnels" ? !hasTunnels : !hasRatTunnels;
-    if (input.disabled) input.checked = false;
+    input.checked = !input.disabled && mapArtLayerVisibility[key];
   });
 }
 
