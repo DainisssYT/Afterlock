@@ -154,6 +154,15 @@ struct MapObjectSnapshot {
     objects: Vec<MapObjectSample>,
 }
 
+#[derive(Debug, Serialize)]
+struct MapObjectSnapshotBatch {
+    inspection_id: u64,
+    chunk_index: u64,
+    snapshots: Vec<MapObjectSnapshot>,
+}
+
+const MAP_OBJECT_BATCH_SNAPSHOTS: usize = 100;
+
 #[derive(Debug, Default)]
 struct FieldStats {
     // Internal only; slot + serial prevents reuse from inflating distinct entity counts.
@@ -176,7 +185,9 @@ struct ReplayPreflightReport {
     field_sample_interval: u64,
     field_sample_count: u64,
     player_snapshots: Vec<PlayerSnapshot>,
-    map_object_snapshots: Vec<MapObjectSnapshot>,
+    inspection_id: u64,
+    map_object_snapshot_count: u64,
+    map_object_batch_count: u64,
     urn_tracking_available: bool,
     map_object_sample_interval_ticks: i32,
     parse_duration_ms: u64,
@@ -283,6 +294,21 @@ fn map_object_kind(class_name: &str) -> Option<&'static str> {
     }
 }
 
+fn is_dynamic_map_object_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "trooper"
+            | "neutral"
+            | "guardian"
+            | "walker"
+            | "base_guardian"
+            | "shrine"
+            | "patron"
+            | "mid_boss"
+            | "urn"
+    )
+}
+
 fn map_object_is_alive(kind: &str, life_state: Option<i64>, health: Option<i64>, max_health: Option<i64>) -> bool {
     if life_state.is_some_and(|state| state != 0) {
         return false;
@@ -303,8 +329,9 @@ fn map_object_is_alive(kind: &str, life_state: Option<i64>, health: Option<i64>,
 async fn inspect_replay(
     app: tauri::AppHandle,
     path: String,
+    inspection_id: u64,
 ) -> Result<ReplayPreflightReport, String> {
-    tauri::async_runtime::spawn_blocking(move || inspect_replay_file(path, app))
+    tauri::async_runtime::spawn_blocking(move || inspect_replay_file(path, app, inspection_id))
         .await
         .map_err(|error| format!("Replay worker failed: {error}"))?
 }
@@ -341,6 +368,7 @@ fn field_value_kind(value: &FieldValue) -> &'static str {
 fn inspect_replay_file(
     path: String,
     app: tauri::AppHandle,
+    inspection_id: u64,
 ) -> Result<ReplayPreflightReport, String> {
     let started = Instant::now();
     let replay_path = Path::new(&path);
@@ -444,7 +472,10 @@ fn inspect_replay_file(
     let map_object_sample_interval = map_object_sample_interval_ticks(tick_interval_seconds);
     let mut next_map_object_sample_tick = 0_i32;
     let mut map_object_keys = BTreeMap::<String, MapObjectKeys>::new();
-    let mut map_object_snapshots = Vec::<MapObjectSnapshot>::new();
+    let mut map_object_snapshot_count = 0_u64;
+    let mut map_object_batch_count = 0_u64;
+    let mut map_object_batch = Vec::<MapObjectSnapshot>::with_capacity(MAP_OBJECT_BATCH_SNAPSHOTS);
+    let mut map_object_stream_error: Option<String> = None;
 
     // Identify Urn carriers from the golden-idol modifier, not by guessing from
     // pickup proximity or disappearance. Boon caches and verifies its current
@@ -667,6 +698,11 @@ fn inspect_replay_file(
                 let Some(kind) = map_object_kind(class_name) else {
                     continue;
                 };
+                // Fixed props and interactables are drawn from versioned map placements.
+                // Keep the high-frequency replay stream for moving units, objectives and Urn.
+                if !is_dynamic_map_object_kind(kind) || map_object_stream_error.is_some() {
+                    continue;
+                }
                 let keys = map_object_keys.entry(class_name.to_string()).or_insert_with(|| {
                     context.serializers().get(class_name)
                         .map(MapObjectKeys::resolve)
@@ -697,11 +733,33 @@ fn inspect_replay_file(
                 });
             }
             objects.sort_by_key(|object| (object.kind, object.entity_index, object.entity_serial));
-            map_object_snapshots.push(MapObjectSnapshot {
+            map_object_batch.push(MapObjectSnapshot {
                 tick,
                 time_seconds: f64::from(tick) * tick_interval_seconds,
                 objects,
             });
+            map_object_snapshot_count += 1;
+
+            if map_object_batch.len() >= MAP_OBJECT_BATCH_SNAPSHOTS {
+                let batch = MapObjectSnapshotBatch {
+                    inspection_id,
+                    chunk_index: map_object_batch_count,
+                    snapshots: std::mem::replace(
+                        &mut map_object_batch,
+                        Vec::with_capacity(MAP_OBJECT_BATCH_SNAPSHOTS),
+                    ),
+                };
+                match app.emit("replay-map-object-samples", batch) {
+                    Ok(()) => map_object_batch_count += 1,
+                    Err(error) => {
+                        map_object_stream_error = Some(format!(
+                            "Could not stream replay map samples to the desktop window: {error}"
+                        ));
+                        map_object_batch.clear();
+                    }
+                }
+            }
+
             while next_map_object_sample_tick <= tick {
                 next_map_object_sample_tick = next_map_object_sample_tick
                     .saturating_add(map_object_sample_interval.max(1));
@@ -719,6 +777,21 @@ fn inspect_replay_file(
             );
         }
     }).map_err(|error| format!("Could not scan replay entity snapshots: {error}"))?;
+
+    if let Some(error) = map_object_stream_error {
+        return Err(error);
+    }
+
+    if !map_object_batch.is_empty() {
+        let batch = MapObjectSnapshotBatch {
+            inspection_id,
+            chunk_index: map_object_batch_count,
+            snapshots: std::mem::take(&mut map_object_batch),
+        };
+        app.emit("replay-map-object-samples", batch)
+            .map_err(|error| format!("Could not stream final replay map samples: {error}"))?;
+        map_object_batch_count += 1;
+    }
 
     let entity_classes = class_peaks
         .into_iter()
@@ -768,12 +841,14 @@ fn inspect_replay_file(
         field_sample_interval: FIELD_SAMPLE_INTERVAL,
         field_sample_count,
         player_snapshots,
-        map_object_snapshots,
+        inspection_id,
+        map_object_snapshot_count,
+        map_object_batch_count,
         urn_tracking_available,
         map_object_sample_interval_ticks: map_object_sample_interval,
         parse_duration_ms,
         notes: format!(
-            "This is a local parser inspection report. Player samples use anonymous slots and never include names or Steam IDs. Dynamic map samples include observed troopers, objectives, Urn pickups, Sinner's Sacrifice machines, pickups and breakables at approximately 10 Hz. Static props and interactables are loaded from versioned map assets. Urn carrier state is tracked from the golden-idol modifier catalog (available: {}). PVS-inactive entities are not treated as destroyed.",
+            "This is a local parser inspection report. Player samples use anonymous slots and never include names or Steam IDs. Moving units, objectives and Urn pickups are streamed in bounded batches at approximately 10 Hz. Static boxes, statues, camps and interactables are loaded from versioned map assets. Urn carrier state is tracked from the golden-idol modifier catalog (available: {}). PVS-inactive entities are not treated as destroyed.",
             urn_tracking_available
         ),
     })
@@ -817,6 +892,23 @@ mod tests {
             ("CNPC_Neutral_SinnersSacrifice", "sinners_sacrifice"),
         ] {
             assert_eq!(map_object_kind(class_name), Some(expected));
+        }
+    }
+
+    #[test]
+    fn only_moving_map_entities_are_included_in_high_frequency_samples() {
+        for kind in [
+            "trooper", "neutral", "guardian", "walker", "base_guardian",
+            "shrine", "patron", "mid_boss", "urn",
+        ] {
+            assert!(is_dynamic_map_object_kind(kind), "expected {kind} to be sampled");
+        }
+
+        for kind in [
+            "crate", "breakable", "golden_statue", "rejuvenator",
+            "healing_snack", "soul_bag", "sinners_sacrifice",
+        ] {
+            assert!(!is_dynamic_map_object_kind(kind), "expected {kind} to use static map placements");
         }
     }
 
