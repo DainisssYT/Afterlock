@@ -42,6 +42,10 @@ interface PlayerSample {
   x: number | null;
   y: number | null;
   z: number | null;
+  camera_pitch: number | null;
+  camera_yaw: number | null;
+  camera_roll: number | null;
+  camera_height: number | null;
   health: number | null;
   max_health: number | null;
   life_state: number | null;
