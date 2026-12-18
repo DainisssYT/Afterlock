@@ -1295,6 +1295,7 @@ td.class-name {
   border: 1px solid rgba(68, 87, 105, 0.5);
   border-radius: 8px;
   background: rgba(15, 22, 30, 0.88);
+  pointer-events: auto;
 }
 
 .player-map-legend-entry {
@@ -1303,10 +1304,24 @@ td.class-name {
   gap: 5px;
   min-height: 20px;
   padding: 2px 6px;
+  border: 1px solid transparent;
   border-radius: 5px;
   background: rgba(37, 49, 61, 0.75);
   color: #dce5ec;
+  font: inherit;
   white-space: nowrap;
+  cursor: pointer;
+}
+
+.player-map-legend-entry:hover {
+  border-color: rgba(125, 163, 191, 0.68);
+  background: rgba(48, 68, 84, 0.9);
+}
+
+.player-map-legend-entry[aria-pressed="true"] {
+  border-color: rgba(236, 245, 251, 0.82);
+  background: rgba(59, 82, 101, 0.94);
+  box-shadow: 0 0 10px rgba(190, 218, 237, 0.18);
 }
 
 .player-map-legend-swatch {
