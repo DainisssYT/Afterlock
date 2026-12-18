@@ -668,8 +668,14 @@ function renderPlayerMapLegend(): void {
 
   const slots = [...firstSeenBySlot.keys()].sort((a, b) => a - b);
   for (const slot of slots) {
-    const entry = document.createElement("span");
+    const entry = document.createElement("button");
+    entry.type = "button";
     entry.className = "player-map-legend-entry";
+    entry.dataset.playerSlot = String(slot);
+    entry.setAttribute("aria-label", "Follow player " + (slot + 1));
+    entry.setAttribute("aria-pressed", String(selectedPlayerSlot === slot));
+    entry.title = "Follow player " + (slot + 1);
+    entry.addEventListener("click", () => openPlayerFollowPanel(slot));
 
     const swatch = document.createElement("i");
     swatch.className = "player-map-legend-swatch";
@@ -1258,7 +1264,7 @@ function describeLoadedMapAssets(versionLabel: string): string {
     " via Deadlock API. Player X/Y uses the game's world-to-minimap transform. " +
     mapVersionStatus + " " + objectiveStatus + "; " + interactableStatus + ". " +
     urnStatus + " " + campStatus + " " + deathStatus + " " + combatStatus + " " + elevationStatus +
-    " Faded markers mean the replay entity was last seen outside the potentially visible set.";
+    " Click a player marker or player legend entry to follow them. Faded markers mean the replay entity was last seen outside the potentially visible set.";
 }
 
 async function fetchJson<T>(url: string): Promise<T> {
@@ -2210,8 +2216,18 @@ function setPlayerFollowPanelPosition(left: number, top: number): void {
   playerFollowPanel.style.right = "auto";
 }
 
+function updatePlayerFollowLegendSelection(): void {
+  playerMapLegend.querySelectorAll<HTMLButtonElement>("[data-player-slot]").forEach((entry) => {
+    entry.setAttribute(
+      "aria-pressed",
+      String(Number(entry.dataset.playerSlot) === selectedPlayerSlot),
+    );
+  });
+}
+
 function openPlayerFollowPanel(slot: number): void {
   selectedPlayerSlot = slot;
+  updatePlayerFollowLegendSelection();
   playerFollowRestorePosition = null;
   playerFollowPanel.hidden = false;
   playerFollowPanel.classList.remove("is-expanded", "is-minimized");
@@ -2229,6 +2245,7 @@ function openPlayerFollowPanel(slot: number): void {
 
 function closePlayerFollowPanel(redrawMap = true): void {
   selectedPlayerSlot = null;
+  updatePlayerFollowLegendSelection();
   playerFollowRestorePosition = null;
   playerFollowPanel.hidden = true;
   playerFollowPanel.classList.remove("is-expanded", "is-minimized");
