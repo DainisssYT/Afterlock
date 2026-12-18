@@ -169,10 +169,18 @@ struct MapObjectSnapshotBatch {
 }
 
 const MAP_OBJECT_BATCH_SNAPSHOTS: usize = 100;
-const BREAKABLE_PROP_CLASS: &str = "CCitadel_BreakableProp";
+const DESTROYABLE_MAP_PROP_CLASSES: [&str; 2] = [
+    "CCitadel_BreakableProp",
+    "CCitadel_Nano_Predatory_Statue",
+];
+
+fn is_destroyable_map_prop_class(class_name: &str) -> bool {
+    DESTROYABLE_MAP_PROP_CLASSES.contains(&class_name)
+}
 
 #[derive(Debug, Clone, Copy)]
 struct BreakableState {
+    class_name: String,
     subclass_id: u32,
     x: f32,
     y: f32,
@@ -185,6 +193,7 @@ struct DestroyedMapProp {
     time_seconds: f64,
     entity_index: i32,
     entity_serial: u32,
+    class_name: String,
     subclass_id: u32,
     x: f32,
     y: f32,
@@ -516,7 +525,7 @@ fn inspect_replay_file(
     // Track breakable entity lifetimes separately from the 10 Hz live-object
     // stream. Leaving the PVS is only a candidate: a later reactivation cancels
     // it, and only terminal leaves remaining at replay end are treated as broken.
-    let mut breakable_keys: Option<(MapObjectKeys, Option<u64>)> = None;
+    let mut breakable_keys = BTreeMap::<String, (MapObjectKeys, Option<u64>)>::new();
     let mut breakable_live = HashMap::<boon::EntityId, BreakableState>::new();
     let mut breakable_pending =
         HashMap::<boon::EntityId, (i32, BreakableState)>::new();
@@ -643,84 +652,100 @@ fn inspect_replay_file(
 
         let tick = context.tick();
 
-        if breakable_keys.is_none() {
-            if let Some(serializer) = context.serializers().get(BREAKABLE_PROP_CLASS) {
-                breakable_keys = Some((
-                    MapObjectKeys::resolve(serializer),
-                    serializer.resolve_field_key("m_nSubclassID"),
-                ));
+        for class_name in DESTROYABLE_MAP_PROP_CLASSES {
+            if !breakable_keys.contains_key(class_name) {
+                if let Some(serializer) = context.serializers().get(class_name) {
+                    breakable_keys.insert(
+                        class_name.to_string(),
+                        (
+                            MapObjectKeys::resolve(serializer),
+                            serializer.resolve_field_key("m_nSubclassID"),
+                        ),
+                    );
+                }
             }
         }
 
-        if let Some((keys, subclass_key)) = breakable_keys {
-            let changes = context.entities().entity_changes();
+        let changes = context.entities().entity_changes();
 
-            // Reactivation proves that an earlier PVS departure was not a break.
-            for change in changes {
-                if change.class_name.as_ref() == BREAKABLE_PROP_CLASS
-                    && change.kind == boon::EntityChangeKind::Reactivated
-                {
-                    breakable_pending.remove(&change.id());
-                }
+        // Reactivation proves that an earlier PVS departure was not a break.
+        for change in changes {
+            if is_destroyable_map_prop_class(change.class_name.as_ref())
+                && change.kind == boon::EntityChangeKind::Reactivated
+            {
+                breakable_pending.remove(&change.id());
             }
+        }
 
-            // Seed/update the last known state, including the sign-on baseline.
-            for &index in context.entities().updated_indices() {
-                let Some(entity) = context.entities().get(index) else {
-                    continue;
-                };
-                if !entity.active || entity.class_name.as_ref() != BREAKABLE_PROP_CLASS {
-                    continue;
-                }
-                let id = boon::EntityId::new(index, entity.serial);
-                if breakable_pending.contains_key(&id)
-                    || !has_fields(entity, &keys.cell)
-                    || !has_fields(entity, &keys.offset)
-                {
-                    continue;
-                }
-                let [x, y, z] = boon::world_position(entity, keys.cell, keys.offset);
-                if !x.is_finite() || !y.is_finite() || !z.is_finite() {
-                    continue;
-                }
-                let subclass_id = subclass_key
-                    .filter(|key| entity.fields.contains_key(key))
-                    .map(|key| entity.get_u32(Some(key)))
-                    .unwrap_or_default();
-                breakable_live.insert(id, BreakableState { subclass_id, x, y, z });
+        // Seed/update the last known state, including the sign-on baseline.
+        for &index in context.entities().updated_indices() {
+            let Some(entity) = context.entities().get(index) else {
+                continue;
+            };
+            let class_name = entity.class_name.as_ref();
+            if !entity.active || !is_destroyable_map_prop_class(class_name) {
+                continue;
             }
+            let Some((keys, subclass_key)) = breakable_keys.get(class_name).copied() else {
+                continue;
+            };
+            let id = boon::EntityId::new(index, entity.serial);
+            if breakable_pending.contains_key(&id)
+                || !has_fields(entity, &keys.cell)
+                || !has_fields(entity, &keys.offset)
+            {
+                continue;
+            }
+            let [x, y, z] = boon::world_position(entity, keys.cell, keys.offset);
+            if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                continue;
+            }
+            let subclass_id = subclass_key
+                .filter(|key| entity.fields.contains_key(key))
+                .map(|key| entity.get_u32(Some(key)))
+                .unwrap_or_default();
+            breakable_live.insert(
+                id,
+                BreakableState {
+                    class_name: class_name.to_string(),
+                    subclass_id,
+                    x,
+                    y,
+                    z,
+                },
+            );
+        }
 
-            // Slot replacement/full-packet rebuilds must not be mistaken for
-            // destruction of the previous entity lifetime.
-            for change in changes {
-                if change.class_name.as_ref() != BREAKABLE_PROP_CLASS {
-                    continue;
-                }
-                match change.kind {
-                    boon::EntityChangeKind::LeftPvs => {
-                        if let Some(state) = breakable_live.remove(&change.id()) {
-                            breakable_pending
-                                .entry(change.id())
-                                .or_insert((tick, state));
-                        }
+        // Slot replacement/full-packet rebuilds must not be mistaken for
+        // destruction of the previous entity lifetime.
+        for change in changes {
+            if !is_destroyable_map_prop_class(change.class_name.as_ref()) {
+                continue;
+            }
+            match change.kind {
+                boon::EntityChangeKind::LeftPvs => {
+                    if let Some(state) = breakable_live.remove(&change.id()) {
+                        breakable_pending
+                            .entry(change.id())
+                            .or_insert((tick, state));
                     }
-                    boon::EntityChangeKind::Deleted => {
-                        if let Some(current) = context.entities().get(change.index) {
-                            let current_id =
-                                boon::EntityId::new(current.index, current.serial);
-                            if current_id != change.id() {
-                                breakable_live.remove(&change.id());
-                            }
-                            continue;
-                        }
-                        if let Some(state) = breakable_live.remove(&change.id()) {
-                            breakable_pending
-                                .entry(change.id())
-                                .or_insert((tick, state));
-                        }
-                    }
-                    _ => {}
                 }
+                boon::EntityChangeKind::Deleted => {
+                    if let Some(current) = context.entities().get(change.index) {
+                        let current_id =
+                            boon::EntityId::new(current.index, current.serial);
+                        if current_id != change.id() {
+                            breakable_live.remove(&change.id());
+                        }
+                        continue;
+                    }
+                    if let Some(state) = breakable_live.remove(&change.id()) {
+                        breakable_pending
+                            .entry(change.id())
+                            .or_insert((tick, state));
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -964,6 +989,7 @@ fn inspect_replay_file(
             time_seconds: f64::from(tick) * tick_interval_seconds,
             entity_index: id.index,
             entity_serial: id.serial,
+            class_name: state.class_name,
             subclass_id: state.subclass_id,
             x: state.x,
             y: state.y,
@@ -1074,6 +1100,14 @@ mod tests {
         ] {
             assert_eq!(map_object_kind(class_name), Some(expected));
         }
+    }
+
+    #[test]
+    fn breakable_and_golden_statue_lifecycles_are_tracked_as_destroyable_props() {
+        assert!(is_destroyable_map_prop_class("CCitadel_BreakableProp"));
+        assert!(is_destroyable_map_prop_class("CCitadel_Nano_Predatory_Statue"));
+        assert!(!is_destroyable_map_prop_class("CItemCrate"));
+        assert!(!is_destroyable_map_prop_class("CNPC_Trooper"));
     }
 
     #[test]
