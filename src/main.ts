@@ -2171,6 +2171,158 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
 }
 
 
+
+function setPlayerFollowPanelPosition(left: number, top: number): void {
+  const panelWidth = playerFollowPanel.offsetWidth;
+  const panelHeight = playerFollowPanel.offsetHeight;
+  const maxLeft = Math.max(8, dropTarget.clientWidth - panelWidth - 8);
+  const maxTop = Math.max(8, dropTarget.clientHeight - panelHeight - 8);
+  playerFollowPanel.style.left = Math.max(8, Math.min(maxLeft, left)) + "px";
+  playerFollowPanel.style.top = Math.max(8, Math.min(maxTop, top)) + "px";
+  playerFollowPanel.style.right = "auto";
+}
+
+function openPlayerFollowPanel(slot: number): void {
+  selectedPlayerSlot = slot;
+  playerFollowPanel.hidden = false;
+  playerFollowPanel.classList.remove("is-expanded", "is-minimized");
+  playerFollowPanel.style.left = "";
+  playerFollowPanel.style.top = "";
+  playerFollowPanel.style.right = "";
+  playerFollowExpandButton.textContent = "⤢";
+  playerFollowExpandButton.setAttribute("aria-label", "Expand player perspective panel");
+  playerFollowExpandButton.setAttribute("aria-pressed", "false");
+  playerFollowMinimizeButton.textContent = "−";
+  playerFollowMinimizeButton.setAttribute("aria-label", "Minimize player perspective panel");
+  playerFollowMinimizeButton.setAttribute("aria-pressed", "false");
+  renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
+}
+
+function closePlayerFollowPanel(redrawMap = true): void {
+  selectedPlayerSlot = null;
+  playerFollowPanel.hidden = true;
+  playerFollowPanel.classList.remove("is-expanded", "is-minimized");
+  playerFollowPanel.style.left = "";
+  playerFollowPanel.style.top = "";
+  playerFollowPanel.style.right = "";
+  playerFollowExpandButton.textContent = "⤢";
+  playerFollowExpandButton.setAttribute("aria-pressed", "false");
+  playerFollowMinimizeButton.textContent = "−";
+  playerFollowMinimizeButton.setAttribute("aria-pressed", "false");
+  if (redrawMap && !playerMapCanvas.hidden) {
+    renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
+  }
+}
+
+function togglePlayerFollowExpanded(): void {
+  if (playerFollowPanel.hidden) return;
+  playerFollowPanel.classList.remove("is-minimized");
+  playerFollowMinimizeButton.textContent = "−";
+  playerFollowMinimizeButton.setAttribute("aria-label", "Minimize player perspective panel");
+  playerFollowMinimizeButton.setAttribute("aria-pressed", "false");
+
+  const expanded = !playerFollowPanel.classList.contains("is-expanded");
+  playerFollowPanel.classList.toggle("is-expanded", expanded);
+  playerFollowExpandButton.textContent = expanded ? "↙" : "⤢";
+  playerFollowExpandButton.setAttribute(
+    "aria-label",
+    expanded ? "Restore player perspective panel size" : "Expand player perspective panel",
+  );
+  playerFollowExpandButton.setAttribute("aria-pressed", String(expanded));
+
+  if (expanded) {
+    setPlayerFollowPanelPosition(
+      (dropTarget.clientWidth - playerFollowPanel.offsetWidth) / 2,
+      (dropTarget.clientHeight - playerFollowPanel.offsetHeight) / 2,
+    );
+  } else {
+    playerFollowPanel.style.left = "";
+    playerFollowPanel.style.top = "";
+    playerFollowPanel.style.right = "";
+  }
+  renderPlayerPerspective(playbackElapsedSeconds);
+}
+
+function togglePlayerFollowMinimized(): void {
+  if (playerFollowPanel.hidden) return;
+  const minimized = !playerFollowPanel.classList.contains("is-minimized");
+  playerFollowPanel.classList.toggle("is-minimized", minimized);
+  playerFollowMinimizeButton.textContent = minimized ? "+" : "−";
+  playerFollowMinimizeButton.setAttribute(
+    "aria-label",
+    minimized ? "Restore player perspective panel" : "Minimize player perspective panel",
+  );
+  playerFollowMinimizeButton.setAttribute("aria-pressed", String(minimized));
+  if (!minimized) {
+    const currentLeft = playerFollowPanel.offsetLeft;
+    const currentTop = playerFollowPanel.offsetTop;
+    setPlayerFollowPanelPosition(currentLeft, currentTop);
+    renderPlayerPerspective(playbackElapsedSeconds);
+  }
+}
+
+function handlePlayerMapClick(event: MouseEvent): void {
+  const rect = playerMapCanvas.getBoundingClientRect();
+  const x = event.clientX - rect.left;
+  const y = event.clientY - rect.top;
+  let nearest: PlayerMapHitTarget | null = null;
+  let nearestDistance = 22;
+  for (const target of currentMapPlayerHitTargets) {
+    const distance = Math.hypot(target.x - x, target.y - y);
+    if (distance <= nearestDistance) {
+      nearest = target;
+      nearestDistance = distance;
+    }
+  }
+  if (nearest) openPlayerFollowPanel(nearest.slot);
+}
+
+function handlePlayerMapPointerMove(event: PointerEvent): void {
+  const rect = playerMapCanvas.getBoundingClientRect();
+  const x = event.clientX - rect.left;
+  const y = event.clientY - rect.top;
+  const hasPlayerUnderPointer = currentMapPlayerHitTargets.some((target) =>
+    Math.hypot(target.x - x, target.y - y) <= 22,
+  );
+  playerMapCanvas.style.cursor = hasPlayerUnderPointer ? "pointer" : "default";
+}
+
+function beginPlayerFollowPanelDrag(event: PointerEvent): void {
+  if (event.button !== 0 ||
+      (event.target instanceof HTMLElement && event.target.closest("button"))) return;
+  const panelRect = playerFollowPanel.getBoundingClientRect();
+  const shellRect = dropTarget.getBoundingClientRect();
+  playerFollowPanelDragPointer = event.pointerId;
+  playerFollowPanelDragOffset = {
+    x: event.clientX - panelRect.left,
+    y: event.clientY - panelRect.top,
+  };
+  playerFollowPanel.style.right = "auto";
+  setPlayerFollowPanelPosition(
+    panelRect.left - shellRect.left,
+    panelRect.top - shellRect.top,
+  );
+  playerFollowHeader.setPointerCapture(event.pointerId);
+  event.preventDefault();
+}
+
+function movePlayerFollowPanelDrag(event: PointerEvent): void {
+  if (playerFollowPanelDragPointer !== event.pointerId) return;
+  const shellRect = dropTarget.getBoundingClientRect();
+  setPlayerFollowPanelPosition(
+    event.clientX - shellRect.left - playerFollowPanelDragOffset.x,
+    event.clientY - shellRect.top - playerFollowPanelDragOffset.y,
+  );
+}
+
+function endPlayerFollowPanelDrag(event: PointerEvent): void {
+  if (playerFollowPanelDragPointer !== event.pointerId) return;
+  playerFollowPanelDragPointer = null;
+  if (playerFollowHeader.hasPointerCapture(event.pointerId)) {
+    playerFollowHeader.releasePointerCapture(event.pointerId);
+  }
+}
+
 function updateReplayTimeline(currentTime: number): void {
   const total = currentPlayerSnapshots.length;
   const finalTime = total > 0 ? currentPlayerSnapshots[total - 1].time_seconds : 0;
