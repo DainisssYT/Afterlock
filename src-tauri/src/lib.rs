@@ -1,6 +1,6 @@
 use boon::{FieldValue, Parser};
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use tempfile::NamedTempFile;
@@ -169,6 +169,27 @@ struct MapObjectSnapshotBatch {
 }
 
 const MAP_OBJECT_BATCH_SNAPSHOTS: usize = 100;
+const BREAKABLE_PROP_CLASS: &str = "CCitadel_BreakableProp";
+
+#[derive(Debug, Clone, Copy)]
+struct BreakableState {
+    subclass_id: u32,
+    x: f32,
+    y: f32,
+    z: f32,
+}
+
+#[derive(Debug, Serialize, Clone, Copy)]
+struct DestroyedMapProp {
+    tick: i32,
+    time_seconds: f64,
+    entity_index: i32,
+    entity_serial: u32,
+    subclass_id: u32,
+    x: f32,
+    y: f32,
+    z: f32,
+}
 
 #[derive(Debug, Default)]
 struct FieldStats {
@@ -196,6 +217,7 @@ struct ReplayPreflightReport {
     player_batch_count: u64,
     map_object_snapshot_count: u64,
     map_object_batch_count: u64,
+    destroyed_map_props: Vec<DestroyedMapProp>,
     urn_tracking_available: bool,
     map_object_sample_interval_ticks: i32,
     parse_duration_ms: u64,
@@ -491,6 +513,14 @@ fn inspect_replay_file(
     let mut map_object_batch = Vec::<MapObjectSnapshot>::with_capacity(MAP_OBJECT_BATCH_SNAPSHOTS);
     let mut map_object_stream_error: Option<String> = None;
 
+    // Track breakable entity lifetimes separately from the 10 Hz live-object
+    // stream. Leaving the PVS is only a candidate: a later reactivation cancels
+    // it, and only terminal leaves remaining at replay end are treated as broken.
+    let mut breakable_keys: Option<(MapObjectKeys, Option<u64>)> = None;
+    let mut breakable_live = HashMap::<boon::EntityId, BreakableState>::new();
+    let mut breakable_pending =
+        HashMap::<boon::EntityId, (i32, BreakableState)>::new();
+
     // Identify Urn carriers from the golden-idol modifier, not by guessing from
     // pickup proximity or disappearance. Boon caches and verifies its current
     // data catalog. If it is unavailable, normal replay parsing still proceeds.
@@ -612,6 +642,88 @@ fn inspect_replay_file(
         }
 
         let tick = context.tick();
+
+        if breakable_keys.is_none() {
+            if let Some(serializer) = context.serializers().get(BREAKABLE_PROP_CLASS) {
+                breakable_keys = Some((
+                    MapObjectKeys::resolve(serializer),
+                    serializer.resolve_field_key("m_nSubclassID"),
+                ));
+            }
+        }
+
+        if let Some((keys, subclass_key)) = breakable_keys {
+            let changes = context.entities().entity_changes();
+
+            // Reactivation proves that an earlier PVS departure was not a break.
+            for change in changes {
+                if change.class_name.as_ref() == BREAKABLE_PROP_CLASS
+                    && change.kind == boon::EntityChangeKind::Reactivated
+                {
+                    breakable_pending.remove(&change.id());
+                }
+            }
+
+            // Seed/update the last known state, including the sign-on baseline.
+            for &index in context.entities().updated_indices() {
+                let Some(entity) = context.entities().get(index) else {
+                    continue;
+                };
+                if !entity.active || entity.class_name.as_ref() != BREAKABLE_PROP_CLASS {
+                    continue;
+                }
+                let id = boon::EntityId::new(index, entity.serial);
+                if breakable_pending.contains_key(&id)
+                    || !has_fields(entity, &keys.cell)
+                    || !has_fields(entity, &keys.offset)
+                {
+                    continue;
+                }
+                let [x, y, z] = boon::world_position(entity, keys.cell, keys.offset);
+                if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                    continue;
+                }
+                let subclass_id = subclass_key
+                    .filter(|key| entity.fields.contains_key(key))
+                    .map(|key| entity.get_u32(Some(key)))
+                    .unwrap_or_default();
+                breakable_live.insert(id, BreakableState { subclass_id, x, y, z });
+            }
+
+            // Slot replacement/full-packet rebuilds must not be mistaken for
+            // destruction of the previous entity lifetime.
+            for change in changes {
+                if change.class_name.as_ref() != BREAKABLE_PROP_CLASS {
+                    continue;
+                }
+                match change.kind {
+                    boon::EntityChangeKind::LeftPvs => {
+                        if let Some(state) = breakable_live.remove(&change.id()) {
+                            breakable_pending
+                                .entry(change.id())
+                                .or_insert((tick, state));
+                        }
+                    }
+                    boon::EntityChangeKind::Deleted => {
+                        if let Some(current) = context.entities().get(change.index) {
+                            let current_id =
+                                boon::EntityId::new(current.index, current.serial);
+                            if current_id != change.id() {
+                                breakable_live.remove(&change.id());
+                            }
+                            continue;
+                        }
+                        if let Some(state) = breakable_live.remove(&change.id()) {
+                            breakable_pending
+                                .entry(change.id())
+                                .or_insert((tick, state));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         if player_stream_error.is_none() && tick >= next_player_sample_tick {
             let mut players = Vec::<PlayerSample>::new();
 
@@ -843,6 +955,23 @@ fn inspect_replay_file(
         map_object_batch_count += 1;
     }
 
+    // Boon's lifecycle tracker confirms terminal PVS departures only after the
+    // complete replay has been scanned and no matching entity lifetime reactivated.
+    let mut destroyed_map_props: Vec<_> = breakable_pending
+        .into_iter()
+        .map(|(id, (tick, state))| DestroyedMapProp {
+            tick,
+            time_seconds: f64::from(tick) * tick_interval_seconds,
+            entity_index: id.index,
+            entity_serial: id.serial,
+            subclass_id: state.subclass_id,
+            x: state.x,
+            y: state.y,
+            z: state.z,
+        })
+        .collect();
+    destroyed_map_props.sort_by_key(|event| (event.tick, event.entity_index, event.entity_serial));
+
     let entity_classes = class_peaks
         .into_iter()
         .map(|(name, peak_instances)| ClassCountRow {
@@ -895,11 +1024,12 @@ fn inspect_replay_file(
         player_batch_count,
         map_object_snapshot_count,
         map_object_batch_count,
+        destroyed_map_props,
         urn_tracking_available,
         map_object_sample_interval_ticks: map_object_sample_interval,
         parse_duration_ms,
         notes: format!(
-            "This is a local parser inspection report. Player samples use anonymous slots and never include names or Steam IDs. Moving units, objectives, the Urn, breakables and transient pickups are streamed in bounded batches at approximately 10 Hz. Fixed boxes, statues, camps and interactables are loaded from versioned map assets. Urn carrier state is tracked from the golden-idol modifier catalog (available: {}). PVS-inactive entities are not treated as destroyed.",
+            "This is a local parser inspection report. Player samples use anonymous slots and never include names or Steam IDs. Moving units, objectives, the Urn, breakables and transient pickups are streamed in bounded batches at approximately 10 Hz. Fixed boxes, statues, camps and interactables are loaded from versioned map assets. Breakable props are removed only after their entity lifetime leaves the PVS and never reactivates during the replay. Urn carrier state is tracked from the golden-idol modifier catalog (available: {}).",
             urn_tracking_available
         ),
     })
