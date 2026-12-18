@@ -1250,7 +1250,7 @@ fn inspect_replay_file(
         map_object_sample_interval_ticks: map_object_sample_interval,
         parse_duration_ms,
         notes: format!(
-            "This is a local parser inspection report. Player samples use anonymous slots and never include names or Steam IDs. Moving units, objectives, pickups, the Urn and machines are streamed in bounded batches at approximately 10 Hz. Fixed boxes, statues, camps and interactables are loaded from versioned map assets. Static breakable markers are removed only when Boon reports a Deleted entity transition; LeftPvs is not treated as destruction. Neutral-camp timer vectors are available in this replay: {}. Urn carrier state is tracked from the golden-idol modifier catalog (available: {}).",
+            "This is a local parser inspection report. Player samples use anonymous slots and never include names or Steam IDs. Player and moving-object timelines are streamed in bounded batches; moving map samples are approximately 10 Hz. Entities outside the PVS remain as faded last-seen markers while their cached state exists. Fixed boxes, statues, camps and interactables are loaded from versioned map assets. Static breakable markers are removed on a confirmed zero-health observation or Boon Deleted transition; LeftPvs alone is not destruction. Neutral-camp/Mid-Boss timer data is available in this replay: {}. Urn carrier state is tracked from the golden-idol modifier catalog (available: {}).",
             camp_timer_data_available,
             urn_tracking_available
         ),
