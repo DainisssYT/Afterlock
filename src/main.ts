@@ -2008,12 +2008,37 @@ function renderPlayerPerspective(timeSeconds: number): void {
     context.restore();
   }
 
+  // A small centre reticle makes the reconstructed view read as a player camera.
+  const reticleX = viewport.width / 2;
+  const reticleY = viewport.height * 0.52;
+  context.save();
+  context.strokeStyle = "rgba(242, 247, 250, 0.9)";
+  context.fillStyle = "rgba(8, 14, 20, 0.5)";
+  context.lineWidth = 1.2;
+  context.beginPath();
+  context.arc(reticleX, reticleY, 5, 0, Math.PI * 2);
+  context.stroke();
+  context.beginPath();
+  context.moveTo(reticleX - 10, reticleY);
+  context.lineTo(reticleX - 6, reticleY);
+  context.moveTo(reticleX + 6, reticleY);
+  context.lineTo(reticleX + 10, reticleY);
+  context.moveTo(reticleX, reticleY - 10);
+  context.lineTo(reticleX, reticleY - 6);
+  context.moveTo(reticleX, reticleY + 6);
+  context.lineTo(reticleX, reticleY + 10);
+  context.stroke();
+  context.restore();
+
   const selectedLabel = "PLAYER " + (selectedPlayerSlot + 1) +
     " · HERO " + (sample.hero_id ?? "UNKNOWN");
   playerFollowName.textContent = selectedLabel;
-  playerFollowStatus.textContent = hasRecordedCamera
-    ? "Recorded hero camera · " + formatReplayClock(timeSeconds)
-    : "Estimated facing direction · " + formatReplayClock(timeSeconds);
+  const healthReadout = Number.isFinite(sample.health) && Number.isFinite(sample.max_health)
+    ? " · HP " + formatSampleValue(sample.health) + "/" + formatSampleValue(sample.max_health)
+    : "";
+  playerFollowStatus.textContent = (hasRecordedCamera
+    ? "Recorded hero camera · "
+    : "Estimated facing direction · ") + formatReplayClock(timeSeconds) + healthReadout;
   if (sample.is_stale) {
     playerFollowStatus.textContent += " · LAST SEEN";
   }
