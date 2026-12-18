@@ -285,3 +285,39 @@ test("scalar Mid-Boss spawn clock is mapped to the static Mid-Boss objective", a
   );
   assert.equal(timers[0].seconds_until_spawn, 25);
 });
+
+
+test("last-seen map entity state survives interpolation without becoming live", async () => {
+  const { interpolateMapObjects } = await import("../src/replay-playback.js");
+  const snapshots = [
+    {
+      time_seconds: 0,
+      objects: [{
+        entity_index: 42, entity_serial: 3, kind: "trooper",
+        x: 100, y: 200, z: 0, team_num: 2,
+        is_stale: false, health: 50, max_health: 100,
+      }],
+    },
+    {
+      time_seconds: 1,
+      objects: [{
+        entity_index: 42, entity_serial: 3, kind: "trooper",
+        x: 200, y: 300, z: 0, team_num: 2,
+        is_stale: true, health: 50, max_health: 100,
+      }],
+    },
+  ];
+  const halfway = interpolateMapObjects(snapshots, 0.5);
+  assert.equal(halfway.length, 1);
+  assert.equal(halfway[0].is_stale, false);
+  assert.equal(halfway[0].x, 150);
+  assert.equal(interpolateMapObjects(snapshots, 1)[0].is_stale, true);
+});
+
+test("players retain their stale last-seen flag through interpolation", () => {
+  const snapshots = [
+    { time_seconds: 0, players: [{ slot: 1, x: 10, y: 20, is_stale: false }] },
+    { time_seconds: 1, players: [{ slot: 1, x: 10, y: 20, is_stale: true }] },
+  ];
+  assert.equal(interpolatePlayerPositions(snapshots, 1)[0].is_stale, true);
+});
