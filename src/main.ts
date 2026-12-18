@@ -78,6 +78,7 @@ interface MapObjectSnapshot {
   tick: number;
   time_seconds: number;
   game_time_seconds: number | null;
+  mid_boss_next_spawn_game_time: number | null;
   objects: MapObjectSample[];
   camp_timers: NeutralCampTimerSample[];
 }
@@ -854,6 +855,7 @@ function drawMapHealthBar(
   health: number | null,
   maxHealth: number | null,
   width = 18,
+  showExactValue = false,
 ): void {
   if (health === null || maxHealth === null || !Number.isFinite(health) ||
       !Number.isFinite(maxHealth) || maxHealth <= 0) return;
@@ -866,6 +868,17 @@ function drawMapHealthBar(
   context.fillRect(centreX - width / 2, topY, width, 2);
   context.fillStyle = colour;
   context.fillRect(centreX - width / 2, topY, width * ratio, 2);
+  if (showExactValue) {
+    context.font = "600 7px Inter, sans-serif";
+    context.textAlign = "left";
+    context.textBaseline = "middle";
+    context.fillStyle = "#f4f6f8";
+    context.fillText(
+      Math.round(health).toLocaleString() + "/" + Math.round(maxHealth).toLocaleString(),
+      centreX + width / 2 + 3,
+      topY + 1,
+    );
+  }
   context.restore();
 }
 
@@ -881,7 +894,8 @@ function drawCampTimerBadges(
   project: (x: number, y: number) => { x: number; y: number } | null,
   timeSeconds: number,
 ): number {
-  const timers = getCampTimersAtTime(currentMapObjectSnapshots, timeSeconds);
+  const midBossPosition = currentStaticObjectiveMarkers.find(marker => marker.kind === "mid_boss") ?? null;
+  const timers = getCampTimersAtTime(currentMapObjectSnapshots, timeSeconds, midBossPosition);
   let drawn = 0;
   for (const timer of timers) {
     if (timer.is_mid_boss ? !mapLayerVisibility.objectives : !mapLayerVisibility.camps) continue;
@@ -988,7 +1002,11 @@ function drawMapObjects(
     }
     const scale = scaleForElevation(object.z, replayElevationBaselineZ);
     drawMapSymbol(context, point.x, point.y, object.kind, colour, scale);
-    drawMapHealthBar(context, point.x, point.y + 10 * scale, object.health, object.max_health, 17 * scale);
+    const showObjectiveHealth = ["guardian", "walker", "base_guardian", "shrine", "patron", "mid_boss", "sinners_sacrifice"].includes(object.kind);
+    drawMapHealthBar(
+      context, point.x, point.y + 10 * scale,
+      object.health, object.max_health, 17 * scale, showObjectiveHealth,
+    );
     drawn += 1;
   }
 
