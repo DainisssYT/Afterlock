@@ -1515,6 +1515,13 @@ async function inspectReplay(path: string): Promise<void> {
     );
     renderReport(report);
   } catch (error) {
+    // Drop any partial event batches so a failed scan cannot retain a large timeline.
+    activeInspectionId = ++nextInspectionId;
+    playerSampleBatches.clear();
+    mapObjectSampleBatches.clear();
+    replaySampleChunkWaiter?.();
+    currentPlayerSnapshots = [];
+    currentMapObjectSnapshots = [];
     const message = typeof error === "string" ? error : String(error);
     showError(message || "Replay inspection failed.");
   }
