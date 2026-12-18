@@ -164,3 +164,20 @@ The map also reads replay combat messages locally:
 - Events are associated with sampled anonymous hero pawn/controller entity indices. Events that cannot be matched to one of the replay's sampled player entities are not displayed as hero actions.
 
 **Coverage limitation:** these messages are not a guarantee that every projectile, bullet tick, ability cast, or ability animation is represented. In particular, the important-ability event is selective and the contact notification is not necessarily a cast event. Compare the overlays with the original replay before treating them as a complete combat log. The user-supplied test replay is not available in the active session, so exact coverage and visual alignment still require native replay validation.
+
+## Selectable player follow window (current PR branch)
+
+Player map samples now include the recorded hero camera pitch/yaw/roll where available. The parser first reads `m_angClientCamera` and falls back to `m_angEyeAngles`; it also samples `m_pCameraServices.m_flOldPlayerViewOffsetZ` only when the value is within a plausible eye-height range. Missing camera height uses a labelled fallback instead of inventing a decoded value.
+
+Click a player marker on the top-down map to select that anonymous player slot. The marker receives a bright double-ring highlight and a floating perspective window opens. The panel:
+- follows the selected player's replay-time position and camera orientation while scrubbing or playing;
+- is draggable by its header;
+- expands to a larger view;
+- minimizes to its header and restores the previous size when the minimize button is pressed again;
+- closes fully with the close button, which also clears the selection/highlight.
+
+The panel renders a perspective-projected view using the versioned top-down map image as a ground texture plus replay-sampled players, troopers, objectives, pickups and static interactables as simplified 3D markers. It also draws selected-player gunfire and ability notification effects when the matching recorded events exist. Camera direction is taken from the replay when available; if not, the panel labels a movement-heading fallback.
+
+**Perspective reconstruction limits:** this is not the game's original first-person/third-person video feed. The replay sample and currently used map API expose a top-down map image and entity positions/camera angles, not the complete world meshes, collision geometry, hero models, weapon models, building interiors, or per-pixel visibility. The panel therefore projects the available map texture and simplified objects into perspective. It does not claim exact wall occlusion, floor elevation, model animation, or game-authentic rendering. Full 3D fidelity would require a separately sourced/licensed map mesh and game model assets, plus a replay camera-origin/observer validation pass.
+
+Frontend regression tests cover camera yaw interpolation across the -180/180-degree boundary and perspective projection for forward, behind-camera, and pitch-aligned points. Actual camera values and the visual approximation still need comparison against the native Deadlock replay.
