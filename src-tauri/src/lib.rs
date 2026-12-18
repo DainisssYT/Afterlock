@@ -391,7 +391,6 @@ fn read_indexed_or_flat_field_values(
             .resolve_field_key(&dotted)
             .or_else(|| serializer.resolve_field_key(&bracketed));
         let Some(value) = key.and_then(|resolved| entity.field_value(Some(resolved))) else {
-            if index == 0 { continue; }
             break;
         };
         indexed.push(value.clone());
@@ -873,6 +872,16 @@ fn inspect_replay_file(
                 || change.kind != boon::EntityChangeKind::Deleted
             {
                 continue;
+            }
+            // Boon also reports Deleted when an entity slot is replaced. A
+            // different serial currently occupying the slot means the previous
+            // entity lifetime was replaced/rebuilt, not necessarily destroyed.
+            if let Some(current) = context.entities().get(change.index) {
+                let current_id = boon::EntityId::new(current.index, current.serial);
+                if current_id != change.id() {
+                    breakable_live.remove(&change.id());
+                    continue;
+                }
             }
             if let Some(state) = breakable_live.remove(&change.id()) {
                 destroyed_map_props.push(DestroyedMapProp {
