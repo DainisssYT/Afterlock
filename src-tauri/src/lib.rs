@@ -110,7 +110,7 @@ struct EntityFieldRow {
 #[derive(Debug, Serialize)]
 struct EventFieldRow { event_name: String, field_names: Vec<String> }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Clone)]
 struct PlayerSample {
     // Anonymous 0-based controller slot. Names and Steam IDs are never read.
     slot: u8,
@@ -127,11 +127,18 @@ struct PlayerSample {
     carrying_urn: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Clone)]
 struct PlayerSnapshot {
     tick: i32,
     time_seconds: f64,
     players: Vec<PlayerSample>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+struct PlayerSnapshotBatch {
+    inspection_id: u64,
+    chunk_index: u64,
+    snapshots: Vec<PlayerSnapshot>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -184,8 +191,9 @@ struct ReplayPreflightReport {
     event_fields: Vec<EventFieldRow>,
     field_sample_interval: u64,
     field_sample_count: u64,
-    player_snapshots: Vec<PlayerSnapshot>,
     inspection_id: u64,
+    player_snapshot_count: u64,
+    player_batch_count: u64,
     map_object_snapshot_count: u64,
     map_object_batch_count: u64,
     urn_tracking_available: bool,
@@ -468,7 +476,10 @@ fn inspect_replay_file(
     let mut snapshots_scanned = 0_u64;
     let mut field_sample_count = 0_u64;
     let mut next_player_sample_tick = 0_i32;
-    let mut player_snapshots = Vec::<PlayerSnapshot>::new();
+    let mut player_snapshot_count = 0_u64;
+    let mut player_batch_count = 0_u64;
+    let mut player_batch = Vec::<PlayerSnapshot>::with_capacity(MAP_OBJECT_BATCH_SNAPSHOTS);
+    let mut player_stream_error: Option<String> = None;
     let map_object_sample_interval = map_object_sample_interval_ticks(tick_interval_seconds);
     let mut next_map_object_sample_tick = 0_i32;
     let mut map_object_keys = BTreeMap::<String, MapObjectKeys>::new();
@@ -598,7 +609,7 @@ fn inspect_replay_file(
         }
 
         let tick = context.tick();
-        if tick >= next_player_sample_tick {
+        if player_stream_error.is_none() && tick >= next_player_sample_tick {
             let mut players = Vec::<PlayerSample>::new();
 
             for (_, controller) in context.entities().iter() {
@@ -675,11 +686,32 @@ fn inspect_replay_file(
 
             players.sort_by_key(|player| player.slot);
             if !players.is_empty() {
-                player_snapshots.push(PlayerSnapshot {
+                player_batch.push(PlayerSnapshot {
                     tick,
                     time_seconds: f64::from(tick) * tick_interval_seconds,
                     players,
                 });
+                player_snapshot_count += 1;
+
+                if player_batch.len() >= MAP_OBJECT_BATCH_SNAPSHOTS {
+                    let batch = PlayerSnapshotBatch {
+                        inspection_id,
+                        chunk_index: player_batch_count,
+                        snapshots: std::mem::replace(
+                            &mut player_batch,
+                            Vec::with_capacity(MAP_OBJECT_BATCH_SNAPSHOTS),
+                        ),
+                    };
+                    match app.emit("replay-player-samples", batch) {
+                        Ok(()) => player_batch_count += 1,
+                        Err(error) => {
+                            player_stream_error = Some(format!(
+                                "Could not stream replay player samples to the desktop window: {error}"
+                            ));
+                            player_batch.clear();
+                        }
+                    }
+                }
             }
 
             while next_player_sample_tick <= tick {
@@ -772,11 +804,26 @@ fn inspect_replay_file(
                 ReplayProgress {
                     snapshots_scanned,
                     field_sample_count,
-                    player_snapshot_count: player_snapshots.len() as u64,
+                    player_snapshot_count,
                 },
             );
         }
     }).map_err(|error| format!("Could not scan replay entity snapshots: {error}"))?;
+
+    if let Some(error) = player_stream_error {
+        return Err(error);
+    }
+
+    if !player_batch.is_empty() {
+        let batch = PlayerSnapshotBatch {
+            inspection_id,
+            chunk_index: player_batch_count,
+            snapshots: std::mem::take(&mut player_batch),
+        };
+        app.emit("replay-player-samples", batch)
+            .map_err(|error| format!("Could not stream final replay player samples: {error}"))?;
+        player_batch_count += 1;
+    }
 
     if let Some(error) = map_object_stream_error {
         return Err(error);
@@ -840,8 +887,9 @@ fn inspect_replay_file(
         event_fields,
         field_sample_interval: FIELD_SAMPLE_INTERVAL,
         field_sample_count,
-        player_snapshots,
         inspection_id,
+        player_snapshot_count,
+        player_batch_count,
         map_object_snapshot_count,
         map_object_batch_count,
         urn_tracking_available,
