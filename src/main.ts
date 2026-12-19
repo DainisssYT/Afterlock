@@ -2703,7 +2703,7 @@ function advancePlaybackFrame(nowMs: number): void {
     lastMapRenderMs = nowMs;
   }
   updateReplayProgress(playbackElapsedSeconds);
-  // The map follows every display frame; the diagnostic table needs fewer updates.
+  // Keep the animated map responsive without redrawing its full scene at display refresh rates.
   if (lastInspectorRefreshMs === undefined || nowMs - lastInspectorRefreshMs >= 100) {
     if (lastRenderedSnapshotIndex !== nextIndex) renderPlayerSnapshot(nextIndex, true, false);
     updatePlaybackReadout(playbackElapsedSeconds);
