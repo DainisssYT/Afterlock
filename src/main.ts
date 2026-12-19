@@ -2646,7 +2646,7 @@ function updatePlaybackButton(): void {
   playbackSpeedSelect.disabled = currentPlayerSnapshots.length < 2;
 }
 
-function stopPlayback(): void {
+function stopPlayback(renderMap = false): void {
   const wasPlaying = isPlaying;
   isPlaying = false;
   if (playbackFrameHandle !== undefined) {
@@ -2660,6 +2660,7 @@ function stopPlayback(): void {
     if (lastRenderedSnapshotIndex !== currentSnapshotIndex) {
       renderPlayerSnapshot(currentSnapshotIndex, true, false);
     }
+    if (renderMap) renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
     updatePlaybackReadout(playbackElapsedSeconds);
     updateReplayTimeline(playbackElapsedSeconds);
   }
@@ -2674,11 +2675,11 @@ function advancePlaybackFrame(nowMs: number): void {
     return;
   }
 
+  const finalTime = currentPlayerSnapshots[currentPlayerSnapshots.length - 1]?.time_seconds ?? 0;
   if (lastPlaybackFrameMs === undefined) {
     lastPlaybackFrameMs = nowMs;
   } else {
     const elapsed = Math.max(0, (nowMs - lastPlaybackFrameMs) / 1000);
-    const finalTime = currentPlayerSnapshots[currentPlayerSnapshots.length - 1]?.time_seconds ?? 0;
     playbackElapsedSeconds = advanceReplayTime(
       playbackElapsedSeconds,
       elapsed,
@@ -3107,7 +3108,7 @@ playerSnapshotSlider.addEventListener("input", () => {
 
 playToggle.addEventListener("click", () => {
   if (isPlaying) {
-    stopPlayback();
+    stopPlayback(true);
   } else {
     startPlayback();
   }
