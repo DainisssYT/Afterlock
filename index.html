@@ -89,6 +89,20 @@
                 <p id="map-source-text">Map artwork is loaded from Deadlock game-file assets. Player positions use the game's world-to-minimap coordinate transform.</p>
               </div>
             </div>
+              <div class="snapshot-controls map-playback-controls" id="map-playback-controls" hidden role="group" aria-label="Replay timeline and playback controls">
+                <button class="button button-primary playback-button" id="player-play-toggle" type="button" disabled>▶ Play</button>
+                <span id="player-snapshot-time">No player samples</span>
+                <input id="player-snapshot-slider" type="range" min="0" max="0" value="0" disabled aria-label="Choose replay snapshot" />
+                <label class="playback-speed-label" for="player-playback-speed">Speed
+                  <select id="player-playback-speed" disabled>
+                    <option value="0.5">0.5×</option>
+                    <option value="1" selected>1×</option>
+                    <option value="2">2×</option>
+                    <option value="4">4×</option>
+                  </select>
+                </label>
+                <span id="player-snapshot-tick">—</span>
+              </div>
             <section class="player-follow-panel" id="player-follow-panel" hidden aria-label="Selected player perspective panel">
               <header class="player-follow-header" id="player-follow-header">
                 <div class="player-follow-title">
@@ -205,20 +219,6 @@
                   <p>Scrub the replay and compare these parser values with the in-game HUD. Missing values are shown as dashes, not guessed.</p>
                 </div>
                 <span class="count-pill" id="player-snapshot-count">0</span>
-              </div>
-              <div class="snapshot-controls">
-                <button class="button button-primary playback-button" id="player-play-toggle" type="button" disabled>▶ Play</button>
-                <span id="player-snapshot-time">No player samples</span>
-                <input id="player-snapshot-slider" type="range" min="0" max="0" value="0" disabled aria-label="Choose replay snapshot" />
-                <label class="playback-speed-label" for="player-playback-speed">Speed
-                  <select id="player-playback-speed" disabled>
-                    <option value="0.5">0.5×</option>
-                    <option value="1" selected>1×</option>
-                    <option value="2">2×</option>
-                    <option value="4">4×</option>
-                  </select>
-                </label>
-                <span id="player-snapshot-tick">—</span>
               </div>
               <div class="table-wrap snapshot-table-wrap">
                 <table>
