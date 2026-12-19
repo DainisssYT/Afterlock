@@ -477,6 +477,7 @@ function showBusy(fileName: string): void {
   dropState.hidden = true;
   results.hidden = true;
   mapPlaybackControls.hidden = true;
+  playerMapOverlay.classList.remove("has-playback-controls");
   analysisState.hidden = false;
   byId<HTMLHeadingElement>("analysis-title").textContent = `Inspecting ${fileName}`;
   analysisProgress.textContent = "Reading replay metadata and preloading player positions at up to 30 samples per second…";
@@ -2916,7 +2917,9 @@ function renderReport(report: ReplayPreflightReport): void {
   playerSnapshotSlider.max = String(Math.max(0, currentPlayerSnapshots.length - 1));
   playerSnapshotSlider.value = "0";
   playerSnapshotSlider.disabled = currentPlayerSnapshots.length === 0;
-  mapPlaybackControls.hidden = currentPlayerSnapshots.length === 0;
+  const hasPlaybackControls = currentPlayerSnapshots.length > 0;
+  mapPlaybackControls.hidden = !hasPlaybackControls;
+  playerMapOverlay.classList.toggle("has-playback-controls", hasPlaybackControls);
   byId<HTMLSpanElement>("player-snapshot-count").textContent =
     currentPlayerSnapshots.length.toLocaleString();
   playToggle.disabled = currentPlayerSnapshots.length < 2;
@@ -3045,6 +3048,7 @@ function clearReplay(): void {
   renderPlayerSnapshot(0);
   results.hidden = true;
   mapPlaybackControls.hidden = true;
+  playerMapOverlay.classList.remove("has-playback-controls");
   analysisState.hidden = true;
   dropState.hidden = false;
   clearButton.disabled = true;
