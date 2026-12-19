@@ -1664,7 +1664,7 @@ td.class-name {
   display: none;
 }
 
-.map-shell:has(.map-playback-controls:not([hidden])) .player-map-overlay {
+.player-map-overlay.has-playback-controls {
   padding-bottom: 82px;
 }
 
@@ -1676,7 +1676,7 @@ td.class-name {
     padding: 7px 9px;
   }
 
-  .map-shell:has(.map-playback-controls:not([hidden])) .player-map-overlay {
+  .player-map-overlay.has-playback-controls {
     padding-bottom: 118px;
   }
 }
