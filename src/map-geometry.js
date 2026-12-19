@@ -1,3 +1,11 @@
+export function getMapRenderPixelRatio(width, height, devicePixelRatio = 1, maximum = 2, maxPixels = 4_000_000) {
+  if (![width, height, devicePixelRatio, maximum, maxPixels].every(Number.isFinite) ||
+      width <= 0 || height <= 0 || devicePixelRatio <= 0 || maximum <= 0 || maxPixels <= 0) return 1;
+  // Allow sub-1x backing resolutions on very large displays so the pixel budget
+  // remains effective instead of silently exceeding it at 4K and above.
+  return Math.min(devicePixelRatio, maximum, Math.sqrt(maxPixels / (width * height)));
+}
+
 export function worldToMapFraction(x, y, radius) {
   if (![x, y, radius].every(Number.isFinite) || radius <= 0) {
     throw new RangeError("Coordinates must be finite and radius must be positive.");
