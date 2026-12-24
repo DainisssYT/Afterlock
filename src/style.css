@@ -1693,6 +1693,23 @@ td.class-name {
   background: #2b4052;
 }
 
+.player-follow-camera {
+  height: 27px;
+  padding: 0 8px;
+  border: 1px solid #405363;
+  border-radius: 6px;
+  background: rgba(36, 51, 65, 0.92);
+  color: #dce8f0;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.player-follow-camera:hover {
+  border-color: #75a8ca;
+}
+
 .player-follow-close {
   border-color: rgba(212, 111, 105, 0.4);
   color: #eaa09a;

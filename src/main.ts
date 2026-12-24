@@ -293,6 +293,8 @@ const playerFollow3dCanvas = byId<HTMLCanvasElement>("player-follow-3d-canvas");
 const playerFollowSceneMessage = byId<HTMLDivElement>("player-follow-scene-message");
 const playerFollowStatus = byId<HTMLSpanElement>("player-follow-status");
 const playerFollowExpandButton = byId<HTMLButtonElement>("player-follow-expand");
+const playerFollowCameraButton = byId<HTMLButtonElement>("player-follow-camera");
+let playerFollowCameraMode: "shoulder" | "eye" = "shoulder";
 const playerFollowMinimizeButton = byId<HTMLButtonElement>("player-follow-minimize");
 const playerFollowCloseButton = byId<HTMLButtonElement>("player-follow-close");
 const dropState = byId<HTMLDivElement>("drop-state");
@@ -2498,6 +2500,7 @@ function renderPlayerPerspective(timeSeconds: number): void {
           yaw: camera.camera_yaw,
           pitch: camera.camera_pitch,
         },
+        cameraMode: playerFollowCameraMode,
         localSlot: selectedPlayerSlot,
         localHeroId: sample.hero_id,
         players: players3d,
@@ -2520,9 +2523,8 @@ function renderPlayerPerspective(timeSeconds: number): void {
   const healthReadout = Number.isFinite(sample.health) && Number.isFinite(sample.max_health)
     ? " · HP " + formatSampleValue(sample.health) + "/" + formatSampleValue(sample.max_health)
     : "";
-  const status = (hasRecordedCamera
-    ? "Recorded hero camera · "
-    : "Estimated facing direction · ") + formatReplayClock(timeSeconds) + healthReadout +
+  const status = (is3dRendered && playerFollowCameraMode === "shoulder" ? "Shoulder view · " : "Eye view · ") +
+    (hasRecordedCamera ? "Recorded aim · " : "Estimated facing direction · ") + formatReplayClock(timeSeconds) + healthReadout +
     (sample.is_stale ? " · LAST SEEN" : "") +
     (is3dRendered && perspective3dStatus ? " · " + perspective3dStatus : "");
   setTextIfChanged(playerFollowStatus, status);
@@ -3429,6 +3431,11 @@ playerMapCanvas.addEventListener("pointerleave", () => {
 });
 
 playerFollowCloseButton.addEventListener("click", () => closePlayerFollowPanel());
+playerFollowCameraButton.addEventListener("click", () => {
+  playerFollowCameraMode = playerFollowCameraMode === "shoulder" ? "eye" : "shoulder";
+  setTextIfChanged(playerFollowCameraButton, `Camera: ${playerFollowCameraMode}`);
+  renderPlayerPerspective(playbackElapsedSeconds);
+});
 playerFollowExpandButton.addEventListener("click", togglePlayerFollowExpanded);
 playerFollowMinimizeButton.addEventListener("click", togglePlayerFollowMinimized);
 playerFollowHeader.addEventListener("pointerdown", beginPlayerFollowPanelDrag);

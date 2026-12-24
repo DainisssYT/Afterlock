@@ -3,6 +3,7 @@ import { clone } from "three/addons/utils/SkeletonUtils.js";
 import { invoke } from "@tauri-apps/api/core";
 import { DeadlockWorldScene, gltfToSourceMatrix, loadLocalGlb } from "./deadlock-world-scene.js";
 import { DeadlockActors, type SpectatorMarker } from "./deadlock-actors.js";
+import { SpectatorCameraRig, type SpectatorCameraMode } from "./spectator-camera.js";
 
 export interface Perspective3DPlayer {
   slot: number;
@@ -33,7 +34,6 @@ interface CharacterActor {
   idle: THREE.AnimationAction | null;
   run: THREE.AnimationAction | null;
   current: THREE.AnimationAction | null;
-  lastUpdate: number;
 }
 
 const MAP_TEXTURE_Z = 0;
@@ -56,6 +56,9 @@ export class PlayerPerspective3D {
   private readonly modelPromises = new Map<number, Promise<ModelAsset>>();
   private readonly readyHeroModels = new Set<number>();
   private readonly characterActors = new Map<number, CharacterActor>();
+  private readonly pendingCharacters = new Map<number, number>();
+  private readonly cameraRig = new SpectatorCameraRig();
+  private generation = 0;
   private replayPath = "";
   private mapTexture: THREE.CanvasTexture | null = null;
   private mapPlane: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> | null = null;
@@ -90,6 +93,7 @@ export class PlayerPerspective3D {
   private getModel(heroId: number): Promise<ModelAsset> {
     const existing = this.modelPromises.get(heroId);
     if (existing) return existing;
+    const generation = this.generation;
     const pending = invoke<string>("prepare_deadlock_hero_model", {
       heroId,
       replayPath: this.replayPath,
@@ -97,11 +101,13 @@ export class PlayerPerspective3D {
       scene: gltf.scene,
       animations: gltf.animations,
     })).then((asset) => {
-      this.readyHeroModels.add(heroId);
-      this.onModelReady();
+      if (generation === this.generation) this.readyHeroModels.add(heroId);
       return asset;
     }).catch((error: unknown) => {
-      this.loadFailure = error instanceof Error ? error.message : String(error);
+      if (generation === this.generation) {
+        this.loadFailure = error instanceof Error ? error.message : String(error);
+        this.onModelReady();
+      }
       throw error;
     });
     this.modelPromises.set(heroId, pending);
@@ -113,13 +119,17 @@ export class PlayerPerspective3D {
     const heroId = player.hero_id;
     const previous = this.characterActors.get(player.slot);
     if (previous?.heroId === heroId) return;
+    if (this.pendingCharacters.get(player.slot) === heroId) return;
     if (previous) {
       this.playerLayer.remove(previous.root);
       previous.mixer.stopAllAction();
       this.characterActors.delete(player.slot);
     }
+    const generation = this.generation;
+    this.pendingCharacters.set(player.slot, heroId);
     void this.getModel(heroId).then((asset) => {
-      if (this.characterActors.has(player.slot)) return;
+      if (generation !== this.generation || this.pendingCharacters.get(player.slot) !== heroId) return;
+      this.pendingCharacters.delete(player.slot);
       const root = new THREE.Group();
       const model = new THREE.Group();
       model.matrixAutoUpdate = false;
@@ -135,9 +145,23 @@ export class PlayerPerspective3D {
       current?.play();
       this.playerLayer.add(root);
       this.characterActors.set(player.slot, {
-        heroId, root, mixer, idle, run, current, lastUpdate: performance.now(),
+        heroId, root, mixer, idle, run, current,
       });
-    }).catch(() => undefined);
+      this.onModelReady();
+    }).catch(() => {
+      // Avoid retrying a failed conversion on every playback frame.
+    });
+  }
+
+  private resetCharacters(): void {
+    this.generation++;
+    for (const actor of this.characterActors.values()) actor.mixer.stopAllAction();
+    this.playerLayer.clear();
+    this.characterActors.clear();
+    this.pendingCharacters.clear();
+    this.modelPromises.clear();
+    this.readyHeroModels.clear();
+    this.loadFailure = "";
   }
 
   private setMapTexture(canvas: HTMLCanvasElement, radius: number, floorZ: number): void {
@@ -180,6 +204,7 @@ export class PlayerPerspective3D {
     mapName: string;
     mapTexture: HTMLCanvasElement | null;
     camera: { x: number; y: number; z: number; yaw: number; pitch: number };
+    cameraMode: SpectatorCameraMode;
     localSlot: number;
     players: Perspective3DPlayer[];
     markers: Perspective3DMarker[];
@@ -188,21 +213,21 @@ export class PlayerPerspective3D {
     floorZ: number;
   }): boolean {
     if (options.width <= 0 || options.height <= 0 || options.radius <= 0) return false;
-    this.replayPath = options.replayPath;
+    if (this.replayPath !== options.replayPath) {
+      this.resetCharacters();
+      this.replayPath = options.replayPath;
+    }
     this.renderer.setSize(Math.max(1, Math.round(options.width)), Math.max(1, Math.round(options.height)), false);
     this.camera.aspect = options.width / options.height;
     this.camera.far = Math.max(24_000, options.radius * 2.5);
     this.camera.updateProjectionMatrix();
-    this.camera.position.set(options.camera.x, options.camera.y, options.camera.z);
     const yaw = yawDegrees(options.camera.yaw);
     const pitch = options.camera.pitch * Math.PI / 180;
-    this.camera.lookAt(
-      options.camera.x + Math.cos(yaw) * Math.cos(pitch) * 100,
-      options.camera.y + Math.sin(yaw) * Math.cos(pitch) * 100,
-      options.camera.z - Math.sin(pitch) * 100,
-    );
-
     this.worldEnabled = /midtown/i.test(options.mapName) && !!options.replayPath;
+    const eye = new THREE.Vector3(options.camera.x, options.camera.y, options.camera.z);
+    const rig = this.cameraRig.resolve(eye, yaw, pitch, options.cameraMode, this.world.root);
+    this.camera.position.copy(rig.position);
+    this.camera.lookAt(rig.target);
     if (this.worldEnabled) {
       this.world.update(options.replayPath, this.camera.position);
     } else {
@@ -212,7 +237,6 @@ export class PlayerPerspective3D {
     if (options.mapTexture) this.setMapTexture(options.mapTexture, options.radius, options.floorZ);
     // Keep a low fallback surface visible while the local city streams in.
     if (this.mapPlane) this.mapPlane.position.z = options.floorZ - (this.world.hasGeometry ? 2048 : 0);
-    if (options.localHeroId !== null) void this.getModel(options.localHeroId).catch(() => undefined);
     const modeled = this.actors.update(options.replayPath, options.markers, this.camera.position, options.timeSeconds);
     while (this.markerMeshes.length < options.markers.length) {
       const mesh = new THREE.Mesh(this.markerGeometry, new THREE.MeshStandardMaterial({ roughness: 0.86 }));
@@ -240,31 +264,32 @@ export class PlayerPerspective3D {
 
     const visibleSlots = new Set<number>();
     for (const player of options.players) {
-      if (player.slot === options.localSlot || player.x === null || player.y === null) continue;
+      const selected = player.slot === options.localSlot;
+      if ((selected && !rig.showPawn) || player.x === null || player.y === null) continue;
       const dx = player.x - options.camera.x;
       const dy = player.y - options.camera.y;
       const depth = dx * Math.cos(yaw) + dy * Math.sin(yaw);
       const side = -dx * Math.sin(yaw) + dy * Math.cos(yaw);
-      if (depth < 0 || depth > Math.min(options.radius * 1.5, 11_000) || Math.abs(side) > depth * 1.7 + 160) {
+      if (!selected && (depth < 0 || depth > Math.min(options.radius * 1.5, 11_000) || Math.abs(side) > depth * 1.7 + 160)) {
         const actor = this.characterActors.get(player.slot);
         if (actor) actor.root.visible = false;
         continue;
       }
       visibleSlots.add(player.slot);
-      this.ensureCharacter(player);
+      const character = selected && player.hero_id === null ? { ...player, hero_id: options.localHeroId } : player;
+      this.ensureCharacter(character);
       const actor = this.characterActors.get(player.slot);
-      if (!actor || actor.heroId !== player.hero_id) continue;
+      if (!actor || actor.heroId !== character.hero_id) continue;
       actor.root.position.set(player.x, player.y, player.z ?? options.floorZ);
-      actor.root.rotation.z = yawDegrees(player.camera_yaw);
+      actor.root.rotation.z = selected ? yaw : yawDegrees(player.camera_yaw);
       const next = player.speed > 80 ? (actor.run ?? actor.current) : (actor.idle ?? actor.current);
       if (next && next !== actor.current) {
-        actor.current?.crossFadeTo(next, 0.18, false);
+        actor.current?.stop();
         next.reset().play();
         actor.current = next;
       }
-      const now = performance.now();
-      actor.mixer.update(Math.min(0.08, (now - actor.lastUpdate) / 1000));
-      actor.lastUpdate = now;
+      // Replay time makes seeking and changing playback speed deterministic.
+      if (actor.current) actor.mixer.setTime(Math.max(0, options.timeSeconds) % Math.max(0.001, actor.current.getClip().duration));
     }
     for (const [slot, actor] of this.characterActors) {
       actor.root.visible = visibleSlots.has(slot);
@@ -285,8 +310,6 @@ export class PlayerPerspective3D {
     this.markerMeshes.forEach((mesh) => mesh.material.dispose());
     this.markerMeshes.length = 0;
     this.markerLayer.clear();
-    this.playerLayer.clear();
-    this.characterActors.clear();
-    this.readyHeroModels.clear();
+    this.resetCharacters();
   }
 }
