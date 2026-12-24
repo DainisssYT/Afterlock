@@ -2505,6 +2505,8 @@ function renderPlayerPerspective(timeSeconds: number): void {
           yaw: camera.camera_yaw,
           pitch: camera.camera_pitch,
           roll: camera.camera_roll,
+          height: camera.camera_height,
+          heightRecorded: Number.isFinite(sample.camera_height),
         },
         cameraMode: playerFollowCameraMode,
         localSlot: selectedPlayerSlot,
@@ -2534,7 +2536,7 @@ function renderPlayerPerspective(timeSeconds: number): void {
     (sample.is_stale ? " · LAST SEEN" : "") +
     (is3dRendered && perspective3dStatus ? " · " + perspective3dStatus : "");
   setTextIfChanged(playerFollowStatus, status);
-  playerFollowSceneMessage.hidden = false;
+  playerFollowSceneMessage.hidden = is3dRendered;
   setTextIfChanged(playerFollowSceneMessage, is3dRendered
     ? "3D Deadlock models and replay actors · Midtown geometry streams from the local game installation when available."
     : (hasRecordedCamera

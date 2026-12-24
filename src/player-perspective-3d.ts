@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { DeadlockWorldScene, gltfToSourceMatrix, loadLocalGlb } from "./deadlock-world-scene.js";
 import { DeadlockActors, type SpectatorMarker } from "./deadlock-actors.js";
 import { SpectatorCameraRig, type SpectatorCameraMode } from "./spectator-camera.js";
+import { estimateHeroEyeHeight, HeroViewArms } from "./hero-view-arms.js";
 
 export interface Perspective3DPlayer {
   slot: number;
@@ -38,6 +39,7 @@ interface CharacterActor {
 }
 
 const MAP_TEXTURE_Z = 0;
+const HERO_IDLE_CLIPS = ["primary_stand_idle", "out_of_combat_stand_idle", "primary_idle_no_target", "item_stand_idle"];
 type RunDirection = "forward" | "back" | "right" | "left";
 
 function runDirection(movementYaw: number | null, facingYaw: number): RunDirection {
@@ -63,6 +65,8 @@ function heroClip(clips: THREE.AnimationClip[], names: string[]): THREE.Animatio
 export class PlayerPerspective3D {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(74, 1, 1, 48_000);
+  private readonly eyeScene = new THREE.Scene();
+  private readonly eyeCamera = new THREE.PerspectiveCamera(74, 1, 1, 48_000);
   private readonly renderer: THREE.WebGLRenderer;
   private readonly onModelReady: () => void;
   private readonly world: DeadlockWorldScene;
@@ -73,10 +77,15 @@ export class PlayerPerspective3D {
   private readonly markerMeshes: Array<THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>> = [];
   private readonly modelPromises = new Map<number, Promise<ModelAsset>>();
   private readonly readyHeroModels = new Set<number>();
+  private readonly heroEyeHeights = new Map<number, number>();
   private readonly staticHeroModels = new Set<number>();
   private readonly characterActors = new Map<number, CharacterActor>();
   private readonly pendingCharacters = new Map<number, number>();
   private readonly cameraRig = new SpectatorCameraRig();
+  private eyeArms: HeroViewArms | null = null;
+  private eyeHeroId: number | null = null;
+  private eyeUnavailable = false;
+  private eyeMode = false;
   private generation = 0;
   private replayPath = "";
   private mapTexture: THREE.CanvasTexture | null = null;
@@ -98,15 +107,22 @@ export class PlayerPerspective3D {
     const keyLight = new THREE.DirectionalLight(0xffffff, 2.5);
     keyLight.position.set(-500, -1200, 2600);
     this.scene.add(keyLight);
+    this.eyeScene.add(new THREE.AmbientLight(0xffffff, 2.0));
+    const eyeLight = new THREE.DirectionalLight(0xffffff, 2.5);
+    eyeLight.position.copy(keyLight.position);
+    this.eyeScene.add(eyeLight);
     this.scene.add(this.world.root, this.actors.root, this.playerLayer, this.markerLayer);
   }
 
   get status(): string {
     if (this.loadFailure) return this.loadFailure;
+    const eyeStatus = !this.eyeMode ? "" : this.eyeHeroId === null ? " · eye view hero unknown"
+      : this.eyeUnavailable ? " · eye view arms unavailable for this hero"
+      : this.eyeArms ? " · reconstructed eye view arms" : " · preparing eye view arms";
     if (this.worldEnabled) return this.world.status +
-      (this.staticHeroModels.size ? " · some hero clips unavailable" : "");
+      (this.staticHeroModels.size ? " · some hero clips unavailable" : "") + eyeStatus;
     if (this.readyHeroModels.size > 0) return "Deadlock hero models loaded from this PC" +
-      (this.staticHeroModels.size ? " · some hero clips unavailable" : "");
+      (this.staticHeroModels.size ? " · some hero clips unavailable" : "") + eyeStatus;
     if (this.modelPromises.size > 0) return "Downloading converter and preparing Deadlock hero models";
     return "3D camera ready · waiting for visible players";
   }
@@ -122,7 +138,12 @@ export class PlayerPerspective3D {
       scene: gltf.scene,
       animations: gltf.animations,
     })).then((asset) => {
-      if (generation === this.generation) this.readyHeroModels.add(heroId);
+      if (generation === this.generation) {
+        this.readyHeroModels.add(heroId);
+        const height = estimateHeroEyeHeight(asset.scene);
+        if (height !== null) this.heroEyeHeights.set(heroId, height);
+        this.onModelReady();
+      }
       return asset;
     }).catch((error: unknown) => {
       if (generation === this.generation) {
@@ -158,7 +179,7 @@ export class PlayerPerspective3D {
       model.add(clone(asset.scene));
       root.add(model);
       const mixer = new THREE.AnimationMixer(root);
-      const idleClip = heroClip(asset.animations, ["primary_stand_idle", "out_of_combat_stand_idle", "primary_idle_no_target", "item_stand_idle"]);
+      const idleClip = heroClip(asset.animations, HERO_IDLE_CLIPS);
       const families = ["primary", "out_of_combat", "no_target", "item"];
       const runClip = heroClip(asset.animations, families.map((family) => `${family}_run_center`));
       if (!idleClip || !runClip) this.staticHeroModels.add(heroId);
@@ -181,14 +202,41 @@ export class PlayerPerspective3D {
     });
   }
 
+  private clearEyeArms(): void {
+    if (this.eyeArms) {
+      this.eyeScene.remove(this.eyeArms.root);
+      this.eyeArms.dispose();
+    }
+    this.eyeArms = null;
+    this.eyeHeroId = null;
+    this.eyeUnavailable = false;
+  }
+
+  private ensureEyeArms(heroId: number | null): void {
+    if (heroId === this.eyeHeroId) return;
+    this.clearEyeArms();
+    if (heroId === null) return;
+    this.eyeHeroId = heroId;
+    const generation = this.generation;
+    void this.getModel(heroId).then((asset) => {
+      if (generation !== this.generation || this.eyeHeroId !== heroId) return;
+      this.eyeArms = HeroViewArms.create(asset.scene, heroClip(asset.animations, HERO_IDLE_CLIPS));
+      this.eyeUnavailable = !this.eyeArms;
+      if (this.eyeArms) this.eyeScene.add(this.eyeArms.root);
+      this.onModelReady();
+    }).catch(() => undefined);
+  }
+
   private resetCharacters(): void {
     this.generation++;
+    this.clearEyeArms();
     for (const actor of this.characterActors.values()) actor.mixer.stopAllAction();
     this.playerLayer.clear();
     this.characterActors.clear();
     this.pendingCharacters.clear();
     this.modelPromises.clear();
     this.readyHeroModels.clear();
+    this.heroEyeHeights.clear();
     this.staticHeroModels.clear();
     this.loadFailure = "";
   }
@@ -232,7 +280,8 @@ export class PlayerPerspective3D {
     replayPath: string;
     mapName: string;
     mapTexture: HTMLCanvasElement | null;
-    camera: { x: number; y: number; z: number; yaw: number; pitch: number; roll: number };
+    camera: { x: number; y: number; z: number; yaw: number; pitch: number; roll: number;
+      height: number; heightRecorded: boolean };
     cameraMode: SpectatorCameraMode;
     localSlot: number;
     players: Perspective3DPlayer[];
@@ -252,8 +301,16 @@ export class PlayerPerspective3D {
     this.camera.updateProjectionMatrix();
     const yaw = yawDegrees(options.camera.yaw);
     const pitch = options.camera.pitch * Math.PI / 180;
+    this.eyeMode = options.cameraMode === "eye";
+    if (this.eyeMode) this.ensureEyeArms(options.localHeroId);
     this.worldEnabled = /midtown/i.test(options.mapName) && !!options.replayPath;
-    const eye = new THREE.Vector3(options.camera.x, options.camera.y, options.camera.z);
+    if (!options.camera.heightRecorded && options.localHeroId !== null) {
+      void this.getModel(options.localHeroId).catch(() => undefined);
+    }
+    const estimatedHeight = !options.camera.heightRecorded && options.localHeroId !== null
+      ? this.heroEyeHeights.get(options.localHeroId) : undefined;
+    const eye = new THREE.Vector3(options.camera.x, options.camera.y,
+      options.camera.z + (estimatedHeight === undefined ? 0 : estimatedHeight - options.camera.height));
     const rig = this.cameraRig.resolve(eye, yaw, pitch, options.cameraMode, this.world.root);
     this.camera.position.copy(rig.position);
     this.camera.lookAt(rig.target);
@@ -330,6 +387,19 @@ export class PlayerPerspective3D {
     }
 
     this.renderer.render(this.scene, this.camera);
+    if (this.eyeMode && this.eyeArms) {
+      this.eyeArms.update(yaw, pitch, options.camera.roll * Math.PI / 180, options.timeSeconds);
+      this.eyeCamera.aspect = this.camera.aspect;
+      this.eyeCamera.updateProjectionMatrix();
+      this.eyeCamera.quaternion.copy(this.camera.quaternion);
+      this.renderer.autoClear = false;
+      try {
+        this.renderer.clearDepth();
+        this.renderer.render(this.eyeScene, this.eyeCamera);
+      } finally {
+        this.renderer.autoClear = true;
+      }
+    }
     return true;
   }
 
