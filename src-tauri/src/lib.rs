@@ -10,6 +10,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use tempfile::NamedTempFile;
 use std::path::Path;
+use std::process::Command;
 use std::time::Instant;
 use tauri::Emitter;
 
@@ -480,7 +481,9 @@ fn is_dynamic_map_object_kind(kind: &str) -> bool {
             | "patron"
             | "mid_boss"
             | "urn"
+            | "crate"
             | "breakable"
+            | "golden_statue"
             | "rejuvenator"
             | "soul_bag"
             | "healing_snack"
@@ -594,7 +597,8 @@ fn map_object_is_alive(kind: &str, life_state: Option<i64>, health: Option<i64>,
     }
     let has_life_and_health = matches!(kind,
         "trooper" | "neutral" | "guardian" | "walker" | "base_guardian" |
-        "shrine" | "patron" | "mid_boss" | "sinners_sacrifice");
+        "shrine" | "patron" | "mid_boss" | "sinners_sacrifice" |
+        "crate" | "breakable" | "golden_statue");
     if has_life_and_health
         && max_health.is_some_and(|maximum| maximum > 0)
         && health.is_some_and(|current| current <= 0)
@@ -613,6 +617,52 @@ async fn inspect_replay(
     tauri::async_runtime::spawn_blocking(move || inspect_replay_file(path, app, inspection_id))
         .await
         .map_err(|error| format!("Replay worker failed: {error}"))?
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let release_page = "https://github.com/DainisssYT/Afterlock/releases/latest";
+    let is_installer_download = url
+        .strip_prefix("https://github.com/DainisssYT/Afterlock/releases/download/")
+        .is_some_and(|path| {
+            path.contains('/')
+                && path.to_ascii_lowercase().ends_with(".exe")
+                && path.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-')
+                })
+        });
+    if url != release_page && !is_installer_download {
+        return Err("The update link is not an Afterlock release URL.".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = Command::new("cmd.exe");
+        command.args(["/C", "start", "", url.as_str()]);
+        command
+    };
+    #[cfg(target_os = "linux")]
+    let mut command = {
+        let mut command = Command::new("xdg-open");
+        command.arg(&url);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("open");
+        command.arg(&url);
+        command
+    };
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    let mut command = {
+        let _ = url;
+        return Err("Opening update links is not supported on this platform.".to_string());
+    };
+
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Could not open the Afterlock release: {error}"))
 }
 
 fn is_relevant_class(class_name: &str) -> bool {
@@ -1281,8 +1331,8 @@ fn inspect_replay_file(
                 let Some(kind) = map_object_kind(class_name) else {
                     continue;
                 };
-                // Fixed props and interactables are drawn from versioned map placements.
-                // Keep the high-frequency replay stream for moving units, objectives and Urn.
+                // Fixed interactables are drawn from versioned map placements. Breakable
+                // crates/statues use live entity lifetimes so they only appear after spawn.
                 if !is_dynamic_map_object_kind(kind) || map_object_stream_error.is_some() {
                     continue;
                 }
@@ -1583,8 +1633,8 @@ mod tests {
             assert!(is_dynamic_map_object_kind(kind), "expected {kind} to be sampled while active");
         }
 
-        for kind in ["crate", "golden_statue"] {
-            assert!(!is_dynamic_map_object_kind(kind), "expected {kind} to use static map placements");
+        for kind in ["crate", "breakable", "golden_statue"] {
+            assert!(is_dynamic_map_object_kind(kind), "expected {kind} to follow its replay lifetime");
         }
         for kind in ["healing_snack", "sinners_sacrifice"] {
             assert!(is_dynamic_map_object_kind(kind), "expected {kind} to use live replay samples");
@@ -1754,7 +1804,8 @@ mod tests {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![inspect_replay])
+        .invoke_handler(tauri::generate_handler![inspect_replay, open_external_url])
         .run(tauri::generate_context!())
         .expect("error while running Afterlock");
 }
+

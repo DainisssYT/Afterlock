@@ -17,6 +17,7 @@
             <span class="brand-meta">
               <small>DEADLOCK REPLAY COACH</small>
               <span class="app-version" id="app-version" title="Installed Afterlock version">VERSION…</span>
+              <button class="app-update" id="app-update" type="button">Check updates</button>
             </span>
           </span>
         </a>
@@ -78,6 +79,7 @@
                   <label><input type="checkbox" data-map-layer="deaths" checked /> Deaths</label>
                   <label><input type="checkbox" data-map-layer="gunfire" checked /> Gunfire / bullets</label>
                   <label><input type="checkbox" data-map-layer="abilities" checked /> Abilities</label>
+                  <label><input type="checkbox" data-map-layer="shops" checked /> Shops</label>
                   <label><input type="checkbox" data-map-layer="interactables" checked /> Other</label>
                   <label><input type="checkbox" data-map-art-layer="tunnels" /> Tunnels</label>
                   <label><input type="checkbox" data-map-art-layer="ratTunnels" /> Rat tunnels</label>
@@ -87,6 +89,7 @@
               <div class="player-map-footer">
                 <div class="player-map-legend" id="player-map-legend" aria-label="Player marker legend"></div>
                 <p id="map-source-text">Map artwork is loaded from Deadlock game-file assets. Player positions use the game's world-to-minimap coordinate transform.</p>
+                <p class="map-credit">Deadlock models and game content © Valve. Unofficial fan project; not affiliated with or endorsed by Valve.</p>
               </div>
             </div>
               <div class="snapshot-controls map-playback-controls" id="map-playback-controls" hidden role="group" aria-label="Replay timeline and playback controls">
@@ -100,6 +103,11 @@
                     <option value="2">2×</option>
                     <option value="4">4×</option>
                   </select>
+                </label>
+                <label class="trail-lifetime-control" for="player-trail-lifetime">
+                  <span>Trail</span>
+                  <input id="player-trail-lifetime" type="range" min="0" max="100" step="1" value="100" disabled aria-label="Player trail lifetime from zero seconds to the whole match" />
+                  <output id="player-trail-lifetime-readout" for="player-trail-lifetime">Whole match</output>
                 </label>
                 <span id="player-snapshot-tick">—</span>
               </div>
@@ -287,9 +295,12 @@
         <p>Drag a Deadlock replay file from Windows Explorer or your Linux file manager and drop it anywhere inside the Afterlock window.</p>
         <p>This build accepts raw <code>.dem</code> files, Zstandard-compressed files, and BZip2-compressed files such as <code>.dem.bz2</code> downloads. It detects compression from the contents and decompresses locally to a temporary file (2 GiB maximum).</p>
         <p class="dialog-note">After parsing, Afterlock loads current top-down Deadlock map image layers and places anonymous player snapshots using the game minimap's world-coordinate transform. Map artwork is fetched from the Deadlock API; replay files and player samples are never uploaded.</p>
+        <p class="dialog-note">Deadlock and its character models, maps, textures and other game content are Valve property. Afterlock is an unofficial fan project and is not affiliated with or endorsed by Valve.</p>
         <button class="button button-primary dialog-done" type="button" id="close-help">Got it</button>
       </dialog>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
+
+

@@ -269,6 +269,8 @@ const byId = <T extends HTMLElement>(id: string): T => {
 };
 
 const appVersionLabel = byId<HTMLSpanElement>("app-version");
+const appUpdateButton = byId<HTMLButtonElement>("app-update");
+let installedVersion: string | null = null;
 const statusLine = byId<HTMLSpanElement>("status-line");
 const matchContext = byId<HTMLSpanElement>("match-context");
 const dropTarget = byId<HTMLElement>("drop-target");
@@ -306,6 +308,8 @@ const mapSourceText = byId<HTMLParagraphElement>("map-source-text");
 const playerMapLegend = byId<HTMLDivElement>("player-map-legend");
 const playToggle = byId<HTMLButtonElement>("player-play-toggle");
 const playbackSpeedSelect = byId<HTMLSelectElement>("player-playback-speed");
+const playerTrailLifetimeSlider = byId<HTMLInputElement>("player-trail-lifetime");
+const playerTrailLifetimeReadout = byId<HTMLOutputElement>("player-trail-lifetime-readout");
 const mapPositionCount = byId<HTMLSpanElement>("map-position-count");
 const timelineFill = document.querySelector<HTMLSpanElement>(".timeline-track-fill");
 const replayTimelineTime = byId<HTMLSpanElement>("replay-timeline-time");
@@ -322,6 +326,7 @@ function loadInstalledVersion(): void {
 
   void getVersion()
     .then((version) => {
+      installedVersion = version;
       appVersionLabel.textContent = "v" + version;
       appVersionLabel.title = "Installed Afterlock version " + version;
     })
@@ -332,6 +337,55 @@ function loadInstalledVersion(): void {
 }
 
 loadInstalledVersion();
+
+async function checkForAfterlockUpdate(): Promise<void> {
+  appUpdateButton.disabled = true;
+  appUpdateButton.textContent = "Checking…";
+  const releasePage = "https://github.com/DainisssYT/Afterlock/releases/latest";
+  try {
+    const response = await fetch("https://api.github.com/repos/DainisssYT/Afterlock/releases/latest", {
+      headers: { Accept: "application/vnd.github+json" },
+      cache: "no-store",
+    });
+    if (!response.ok) throw new Error("GitHub release lookup failed.");
+    const release = await response.json() as {
+      tag_name?: unknown;
+      assets?: Array<{ name?: unknown; browser_download_url?: unknown }>;
+    };
+    const latestVersion = typeof release.tag_name === "string" ? release.tag_name.replace(/^v/i, "") : "";
+    if (installedVersion && latestVersion && latestVersion === installedVersion.replace(/^v/i, "")) {
+      showToast("Afterlock is up to date.");
+      return;
+    }
+    const installer = release.assets?.find((asset) =>
+      typeof asset.name === "string" && asset.name.toLowerCase().endsWith(".exe") &&
+      typeof asset.browser_download_url === "string",
+    );
+    const downloadUrl = typeof installer?.browser_download_url === "string"
+      ? installer.browser_download_url
+      : releasePage;
+    if ("__TAURI_INTERNALS__" in window) {
+      await invoke("open_external_url", { url: downloadUrl });
+    } else {
+      window.open(downloadUrl, "_blank", "noopener,noreferrer");
+    }
+    showToast(latestVersion ? "Opening Afterlock " + latestVersion + " installer." : "Opening the latest Afterlock release.");
+  } catch {
+    try {
+      if ("__TAURI_INTERNALS__" in window) {
+        await invoke("open_external_url", { url: releasePage });
+      } else {
+        window.open(releasePage, "_blank", "noopener,noreferrer");
+      }
+      showToast("Opening the latest Afterlock release.");
+    } catch {
+      showToast("Could not open the latest Afterlock release.");
+    }
+  } finally {
+    appUpdateButton.disabled = false;
+    appUpdateButton.textContent = "Check updates";
+  }
+}
 
 const PLAYER_COLOURS = [
   "#55C0D5", "#E87569", "#83C98D", "#E2B75F",
@@ -377,6 +431,7 @@ let mapLayerVisibility = {
   deaths: true,
   gunfire: true,
   abilities: true,
+  shops: true,
 };
 let mapArtLayerVisibility = {
   tunnels: false,
@@ -406,8 +461,20 @@ let playerTrailCanvas: HTMLCanvasElement | null = null;
 let playerTrailContext: CanvasRenderingContext2D | null = null;
 let playerTrailCacheIndex = -1;
 let playerTrailCacheKey = "";
+let playerTrailCacheStartIndex = -1;
 let playerTrailFrame: number | undefined;
 let playerTrailLastPoints = new Map<number, { x: number; y: number; time: number }>();
+const PLAYER_TRAIL_PREFERENCE_KEY = "afterlock.playerTrailPercent";
+let playerTrailPercent = (() => {
+  try {
+    const saved = window.localStorage.getItem(PLAYER_TRAIL_PREFERENCE_KEY);
+    if (saved === null) return 100;
+    const stored = Number(saved);
+    return Number.isFinite(stored) ? Math.max(0, Math.min(100, Math.round(stored))) : 100;
+  } catch {
+    return 100;
+  }
+})();
 let playerPositionsCache: { snapshots: PlayerSnapshot[]; time: number; players: PlayerSample[] } | null = null;
 let mapObjectsCache: { snapshots: MapObjectSnapshot[]; time: number; objects: MapObjectSample[] } | null = null;
 let staticMarkerVisibilityCache: {
@@ -704,6 +771,23 @@ function formatReplayClock(seconds: number): string {
     String(wholeSeconds).padStart(2, "0") + "." + String(tenths);
 }
 
+function updatePlayerTrailLifetimeReadout(): void {
+  if (playerTrailPercent <= 0) {
+    playerTrailLifetimeReadout.value = "0s";
+    playerTrailLifetimeReadout.textContent = "0s";
+    return;
+  }
+  if (playerTrailPercent >= 100) {
+    playerTrailLifetimeReadout.value = "Whole match";
+    playerTrailLifetimeReadout.textContent = "Whole match";
+    return;
+  }
+  const duration = currentPlayerSnapshots[currentPlayerSnapshots.length - 1]?.time_seconds ?? 0;
+  const label = formatReplayClock(duration * playerTrailPercent / 100);
+  playerTrailLifetimeReadout.value = label;
+  playerTrailLifetimeReadout.textContent = label;
+}
+
 function renderPlayerMapLegend(): void {
   playerMapLegend.replaceChildren();
   const firstSeenBySlot = new Map<number, number | null>();
@@ -885,6 +969,7 @@ function isMapLayerEnabled(kind: string): boolean {
   if (["urn", "urn_pad", "urn_spawn"].includes(kind)) return mapLayerVisibility.urn;
   if (kind === "sinners_sacrifice") return mapLayerVisibility.sinners;
   if (kind === "death") return mapLayerVisibility.deaths;
+  if (kind === "shop") return mapLayerVisibility.shops;
   return mapLayerVisibility.interactables;
 }
 
@@ -932,6 +1017,23 @@ function getVisibleStaticMapMarkers(timeSeconds: number): StaticMapMarker[] {
     cache.removalCount = count;
   }
   return cache.visible;
+}
+
+function getDisplayedMapObjectKind(object: MapObjectSample): string {
+  if (object.kind !== "crate" && object.kind !== "breakable") return object.kind;
+  let nearest: StaticMapMarker | null = null;
+  let nearestDistanceSquared = 256 * 256;
+  for (const marker of currentStaticMapMarkers) {
+    if (marker.kind !== "wooden_crate" && marker.kind !== "metal_crate") continue;
+    const dx = marker.x - object.x;
+    const dy = marker.y - object.y;
+    const distanceSquared = dx * dx + dy * dy;
+    if (distanceSquared < nearestDistanceSquared) {
+      nearest = marker;
+      nearestDistanceSquared = distanceSquared;
+    }
+  }
+  return nearest?.kind ?? object.kind;
 }
 
 const mapSymbolSprites = new Map<string, HTMLCanvasElement>();
@@ -1006,6 +1108,16 @@ function paintMapSymbol(
     context.rotate(-Math.PI / 4);
     context.fillStyle = "#fff2b0";
     context.fillRect(-1, -3, 2, 6);
+  } else if (kind === "shop") {
+    context.beginPath();
+    context.arc(0, 0, 9, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
+    context.fillStyle = "#10202a";
+    context.font = "900 9px Inter, sans-serif";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText("$", 0, 0.5);
   } else if (kind === "trooper" || kind === "neutral") {
     context.beginPath();
     context.arc(0, 0, kind === "trooper" ? 3.2 : 2.7, 0, Math.PI * 2);
@@ -1149,6 +1261,8 @@ function getStaticMapLayer(
   const sinners: StaticMapMarker[] = [];
   for (const marker of markers) {
     if (!isMapLayerEnabled(marker.kind)) continue;
+    // Breakable objects only appear after their replay entity is observed.
+    if (["wooden_crate", "metal_crate", "crate", "golden_statue", "breakable"].includes(marker.kind)) continue;
     // These can be replaced by a live replay entity, so draw them separately.
     if (marker.kind === "sinners_sacrifice") {
       sinners.push(marker);
@@ -1221,13 +1335,16 @@ function drawMapObjects(
   }
 
   for (const object of dynamic) {
-    if (!isMapLayerEnabled(object.kind)) continue;
+    const displayKind = getDisplayedMapObjectKind(object);
+    if (!isMapLayerEnabled(displayKind)) continue;
     const point = project(object.x, object.y);
     if (!point) continue;
     let colour = getMapTeamColour(object.team_num);
-    if (object.kind === "crate" || object.kind === "breakable") {
+    if (displayKind === "wooden_crate" || displayKind === "crate" || displayKind === "breakable") {
       colour = "#ad835b";
-    } else if (object.kind === "golden_statue") {
+    } else if (displayKind === "metal_crate") {
+      colour = "#aebac4";
+    } else if (displayKind === "golden_statue") {
       colour = "#f0c64c";
     } else if (object.kind === "guardian" || object.kind === "walker" ||
         object.kind === "base_guardian" || object.kind === "shrine") {
@@ -1247,8 +1364,8 @@ function drawMapObjects(
     context.save();
     context.globalAlpha = object.is_stale ? 0.38 : 1;
     if (object.is_stale) lastSeenMapObjectMarkers += 1;
-    drawMapSymbol(context, point.x, point.y, object.kind, colour, scale);
-    const showObjectiveHealth = ["guardian", "walker", "base_guardian", "shrine", "patron", "mid_boss", "sinners_sacrifice"].includes(object.kind);
+    drawMapSymbol(context, point.x, point.y, displayKind, colour, scale);
+    const showObjectiveHealth = ["guardian", "walker", "base_guardian", "shrine", "patron", "mid_boss", "sinners_sacrifice"].includes(displayKind);
     drawMapHealthBar(
       context, point.x, point.y + 10 * scale,
       object.health, object.max_health, 17 * scale, showObjectiveHealth,
@@ -1411,8 +1528,11 @@ function drawMapObjects(
 
 function describeLoadedMapAssets(versionLabel: string): string {
   const objectiveStatus = currentStaticObjectiveMarkers.length.toLocaleString() + " static objective locations";
+  const staticInteractableCount = currentStaticMapMarkers.filter((marker) =>
+    !["wooden_crate", "metal_crate", "crate", "golden_statue", "breakable"].includes(marker.kind),
+  ).length;
   const interactableStatus = staticMapEntityDataAvailable
-    ? currentStaticMapMarkers.length.toLocaleString() + " static interactable/camp locations"
+    ? staticInteractableCount.toLocaleString() + " static interactable/camp locations; breakable props follow replay entities"
     : "static interactable positions unavailable in this asset build";
   const urnStatus = urnTrackingAvailable ? "Urn carrier tracking available" : "Urn carrier tracking unavailable (Boon data catalog missing)";
   const mapVersionStatus = "Replay header build " + (currentReplayBuildNumber || "unknown") +
@@ -1605,6 +1725,7 @@ function invalidatePlayerTrailCache(): void {
   }
   playerTrailCacheIndex = -1;
   playerTrailCacheKey = "";
+  playerTrailCacheStartIndex = -1;
   playerTrailLastPoints.clear();
   if (playerTrailContext && playerTrailCanvas) {
     playerTrailContext.clearRect(0, 0, playerTrailCanvas.width, playerTrailCanvas.height);
@@ -1625,6 +1746,7 @@ function resetReplayRenderCaches(): void {
 
 function updatePlayerTrailCache(
   index: number,
+  timeSeconds: number,
   canvasWidth: number,
   canvasHeight: number,
   pixelRatio: number,
@@ -1642,19 +1764,44 @@ function updatePlayerTrailCache(
   const cacheKey = [
     pixelWidth, pixelHeight, pixelRatio,
     viewport.x, viewport.y, viewport.width, viewport.height,
+    playerTrailPercent,
   ].join(":");
-  if (cacheKey !== playerTrailCacheKey) {
+  const duration = currentPlayerSnapshots[currentPlayerSnapshots.length - 1]?.time_seconds ?? 0;
+  const trailStartTime = Math.max(0, timeSeconds - duration * playerTrailPercent / 100);
+  const firstVisibleIndex = playerTrailPercent >= 100
+    ? 0
+    : Math.max(0, findSnapshotIndexAtOrBefore(currentPlayerSnapshots, trailStartTime));
+  const shouldReset = cacheKey !== playerTrailCacheKey || index < playerTrailCacheIndex ||
+    firstVisibleIndex !== playerTrailCacheStartIndex;
+  if (shouldReset) {
     playerTrailCanvas.width = pixelWidth;
     playerTrailCanvas.height = pixelHeight;
     playerTrailCacheKey = cacheKey;
-    playerTrailCacheIndex = -1;
+    playerTrailCacheIndex = firstVisibleIndex;
+    playerTrailCacheStartIndex = firstVisibleIndex;
     playerTrailLastPoints.clear();
+    const seed = currentPlayerSnapshots[firstVisibleIndex];
+    if (seed) {
+      for (const player of seed.players) {
+        if (!hasWorldPosition(player)) continue;
+        const point = projectWorldPosition(
+          player.x as number,
+          player.y as number,
+          deadlockMapRadius,
+          viewport,
+        );
+        if (point) playerTrailLastPoints.set(player.slot, {
+          x: point.x,
+          y: point.y,
+          time: seed.time_seconds,
+        });
+      }
+    }
   }
 
-  if (index < playerTrailCacheIndex) {
+  if (index < 0 || playerTrailPercent === 0) {
     trailContext.clearRect(0, 0, pixelWidth, pixelHeight);
-    playerTrailCacheIndex = -1;
-    playerTrailLastPoints.clear();
+    return playerTrailCanvas;
   }
 
   if (index <= playerTrailCacheIndex) return playerTrailCanvas;
@@ -1667,7 +1814,7 @@ function updatePlayerTrailCache(
 
   const deadline = performance.now() + 4;
   let processedIndex = playerTrailCacheIndex;
-  for (let snapshotIndex = playerTrailCacheIndex + 1;
+  for (let snapshotIndex = Math.max(playerTrailCacheStartIndex + 1, 1);
     snapshotIndex <= index && snapshotIndex < currentPlayerSnapshots.length;
     snapshotIndex += 1) {
     const sample = currentPlayerSnapshots[snapshotIndex];
@@ -1692,14 +1839,22 @@ function updatePlayerTrailCache(
       }
 
       const previous = playerTrailLastPoints.get(player.slot);
-      if (previous && sample.time_seconds - previous.time <= 3.5) {
+      if (previous && sample.time_seconds - previous.time <= 3.5 && sample.time_seconds >= trailStartTime) {
+        const startPoint = previous.time < trailStartTime && sample.time_seconds > previous.time
+          ? {
+              x: previous.x + (point.x - previous.x) *
+                Math.max(0, Math.min(1, (trailStartTime - previous.time) / (sample.time_seconds - previous.time))),
+              y: previous.y + (point.y - previous.y) *
+                Math.max(0, Math.min(1, (trailStartTime - previous.time) / (sample.time_seconds - previous.time))),
+            }
+          : previous;
         trailContext.beginPath();
         trailContext.strokeStyle = PLAYER_COLOURS[player.slot % PLAYER_COLOURS.length];
         trailContext.globalAlpha = 0.38;
         trailContext.lineWidth = 2.2;
         trailContext.lineCap = "round";
         trailContext.lineJoin = "round";
-        trailContext.moveTo(previous.x, previous.y);
+        trailContext.moveTo(startPoint.x, startPoint.y);
         trailContext.lineTo(point.x, point.y);
         trailContext.stroke();
       }
@@ -2361,6 +2516,7 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
 
   const trailCanvas = updatePlayerTrailCache(
     index,
+    timeSeconds,
     rect.width,
     rect.height,
     pixelRatio,
@@ -2924,6 +3080,9 @@ function renderReport(report: ReplayPreflightReport): void {
     currentPlayerSnapshots.length.toLocaleString();
   playToggle.disabled = currentPlayerSnapshots.length < 2;
   playbackSpeedSelect.disabled = currentPlayerSnapshots.length < 2;
+  playerTrailLifetimeSlider.disabled = currentPlayerSnapshots.length < 1;
+  playerTrailLifetimeSlider.value = String(playerTrailPercent);
+  updatePlayerTrailLifetimeReadout();
   renderPlayerSnapshot(0);
   void loadDeadlockMapAssets();
 
@@ -3049,6 +3208,8 @@ function clearReplay(): void {
   results.hidden = true;
   mapPlaybackControls.hidden = true;
   playerMapOverlay.classList.remove("has-playback-controls");
+  playerTrailLifetimeSlider.disabled = true;
+  updatePlayerTrailLifetimeReadout();
   analysisState.hidden = true;
   dropState.hidden = false;
   clearButton.disabled = true;
@@ -3109,6 +3270,20 @@ playerSnapshotSlider.addEventListener("input", () => {
   stopPlayback();
   renderPlayerSnapshot(Number(playerSnapshotSlider.value));
 });
+
+playerTrailLifetimeSlider.value = String(playerTrailPercent);
+playerTrailLifetimeSlider.addEventListener("input", () => {
+  playerTrailPercent = Math.max(0, Math.min(100, Number(playerTrailLifetimeSlider.value) || 0));
+  try {
+    window.localStorage.setItem(PLAYER_TRAIL_PREFERENCE_KEY, String(playerTrailPercent));
+  } catch {
+    // Keep the current preference for this session if storage is unavailable.
+  }
+  invalidatePlayerTrailCache();
+  updatePlayerTrailLifetimeReadout();
+  if (!playerMapCanvas.hidden) renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
+});
+updatePlayerTrailLifetimeReadout();
 
 playToggle.addEventListener("click", () => {
   if (isPlaying) {
@@ -3189,6 +3364,7 @@ byId<HTMLButtonElement>("close-help").addEventListener("click", () => {
 });
 
 byId<HTMLButtonElement>("clear-replay").addEventListener("click", clearReplay);
+appUpdateButton.addEventListener("click", () => { void checkForAfterlockUpdate(); });
 
 if ("__TAURI_INTERNALS__" in window) {
   void getCurrentWebview()
@@ -3259,3 +3435,5 @@ if ("__TAURI_INTERNALS__" in window) {
 } else {
   setStatus("Run the desktop app to inspect local replay files.");
 }
+
+

@@ -1362,7 +1362,7 @@ td.class-name {
 }
 
 .snapshot-controls {
-  grid-template-columns: auto minmax(100px, auto) minmax(110px, 1fr) auto auto;
+  grid-template-columns: auto minmax(100px, auto) minmax(110px, 1fr) auto minmax(180px, auto) auto;
 }
 
 .playback-button {
@@ -1386,6 +1386,27 @@ td.class-name {
   background: #202a35;
   color: #dce5ec;
   font: inherit;
+}
+
+.trail-lifetime-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #9aa9b6;
+  font-size: 8px;
+  white-space: nowrap;
+}
+
+.trail-lifetime-control input[type="range"] {
+  width: 76px;
+  margin: 0;
+}
+
+.trail-lifetime-control output {
+  min-width: 62px;
+  color: #d3dee6;
+  font-size: 7px;
+  font-variant-numeric: tabular-nums;
 }
 
 @media (max-width: 820px) {
@@ -1430,7 +1451,7 @@ td.class-name {
     grid-row: 1;
   }
 
-  .snapshot-controls input[type="range"] {
+  .snapshot-controls #player-snapshot-slider {
     grid-column: 1 / -1;
     grid-row: 2;
   }
@@ -1443,6 +1464,16 @@ td.class-name {
   .snapshot-controls #player-snapshot-tick {
     grid-column: 3;
     grid-row: 3;
+  }
+
+  .snapshot-controls .trail-lifetime-control {
+    grid-column: 1 / -1;
+    grid-row: 4;
+  }
+
+  .trail-lifetime-control input[type="range"] {
+    flex: 1;
+    width: auto;
   }
 }
 
@@ -1469,6 +1500,31 @@ td.class-name {
   line-height: 1;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.app-update {
+  min-height: 18px;
+  padding: 2px 7px;
+  border: 1px solid rgba(81, 160, 207, 0.48);
+  border-radius: 5px;
+  background: rgba(36, 90, 119, 0.48);
+  color: #d9effa;
+  font: inherit;
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.app-update:hover:not(:disabled) {
+  border-color: rgba(113, 197, 242, 0.8);
+  background: rgba(43, 117, 153, 0.66);
+}
+
+.app-update:disabled {
+  opacity: 0.6;
+  cursor: progress;
 }
 
 /* Movable reconstructed player-perspective window. */
@@ -1680,3 +1736,5 @@ td.class-name {
     padding-bottom: 118px;
   }
 }
+
+
