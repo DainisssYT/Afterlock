@@ -96,10 +96,19 @@ export class PlayerPerspective3D {
   private mapRadius = 0;
   private loadFailure = "";
   private worldEnabled = false;
+  private readyFrame: number | undefined;
 
   constructor(canvas: HTMLCanvasElement, onModelReady: () => void) {
-    this.onModelReady = onModelReady;
-    const changed = () => { this.sun.invalidate(); onModelReady(); };
+    // Several actors can share one asynchronously loaded model. Repaint once
+    // per frame when they become ready rather than once per actor.
+    this.onModelReady = () => {
+      if (this.readyFrame !== undefined) return;
+      this.readyFrame = window.requestAnimationFrame(() => {
+        this.readyFrame = undefined;
+        onModelReady();
+      });
+    };
+    const changed = () => { this.sun.invalidate(); this.onModelReady(); };
     this.world = new DeadlockWorldScene(changed);
     this.actors = new DeadlockActors(changed);
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
@@ -251,7 +260,7 @@ export class PlayerPerspective3D {
       this.mapTexture = new THREE.CanvasTexture(canvas);
       this.mapTexture.colorSpace = THREE.SRGBColorSpace;
       this.mapTexture.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-    } else {
+    } else if (this.mapTexture.image !== canvas) {
       this.mapTexture.image = canvas;
       this.mapTexture.needsUpdate = true;
     }
@@ -273,8 +282,6 @@ export class PlayerPerspective3D {
       this.mapRadius = radius;
     } else {
       this.mapPlane.position.z = floorZ + MAP_TEXTURE_Z;
-      this.mapPlane.material.map = this.mapTexture;
-      this.mapPlane.material.needsUpdate = true;
     }
   }
 
@@ -300,10 +307,20 @@ export class PlayerPerspective3D {
       this.resetCharacters();
       this.replayPath = options.replayPath;
     }
-    this.renderer.setSize(Math.max(1, Math.round(options.width)), Math.max(1, Math.round(options.height)), false);
-    this.camera.aspect = options.width / options.height;
-    this.camera.far = Math.max(24_000, options.radius * 2.5);
-    this.camera.updateProjectionMatrix();
+    const width = Math.max(1, Math.round(options.width));
+    const height = Math.max(1, Math.round(options.height));
+    if (this.renderer.domElement.width !== width || this.renderer.domElement.height !== height) {
+      this.renderer.setSize(width, height, false);
+    }
+    const aspect = options.width / options.height;
+    const far = Math.max(24_000, options.radius * 2.5);
+    if (this.camera.aspect !== aspect || this.camera.far !== far) {
+      this.camera.aspect = aspect;
+      this.camera.far = far;
+      this.camera.updateProjectionMatrix();
+      this.eyeCamera.aspect = aspect;
+      this.eyeCamera.updateProjectionMatrix();
+    }
     const yaw = yawDegrees(options.camera.yaw);
     const pitch = options.camera.pitch * Math.PI / 180;
     const eyeMode = options.cameraMode === "eye";
@@ -397,8 +414,6 @@ export class PlayerPerspective3D {
     this.renderer.render(this.scene, this.camera);
     if (this.eyeMode && this.eyeArms) {
       this.eyeArms.update(yaw, pitch, options.camera.roll * Math.PI / 180, options.timeSeconds);
-      this.eyeCamera.aspect = this.camera.aspect;
-      this.eyeCamera.updateProjectionMatrix();
       this.eyeCamera.quaternion.copy(this.camera.quaternion);
       this.renderer.autoClear = false;
       try {
@@ -412,6 +427,8 @@ export class PlayerPerspective3D {
   }
 
   dispose(): void {
+    if (this.readyFrame !== undefined) window.cancelAnimationFrame(this.readyFrame);
+    this.readyFrame = undefined;
     this.world.reset();
     this.actors.reset();
     this.renderer.dispose();

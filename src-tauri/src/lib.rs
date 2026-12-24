@@ -36,6 +36,19 @@ const HERO_ANIMATION_FILTER: &str = concat!(
 );
 static LOCAL_MODEL_EXPORT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
+// The converter is a background worker; a console-subsystem executable must
+// not create a visible terminal for each export on Windows.
+fn converter_command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.arg("--quiet");
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    command
+}
+
 const FIELD_SAMPLE_INTERVAL: u64 = 256;
 const PLAYER_PAWN_CLASS: &str = "CCitadelPlayerPawn";
 const PLAYER_CONTROLLER_CLASS: &str = "CCitadelPlayerController";
@@ -817,7 +830,7 @@ fn export_local_model(
 
     let pak = game_root.join("pak01_dir.vpk");
     let run_export = |animation_filter: Option<&str>| {
-        let mut command = Command::new(cli);
+        let mut command = converter_command(cli);
         command
             .arg("-i").arg(&pak)
             .arg("-o").arg(output_root)
@@ -958,7 +971,7 @@ async fn prepare_deadlock_world_index(app: tauri::AppHandle, replay_path: String
             let cli = source2viewer_cli(&cache)?;
             let output = world.join("index");
             std::fs::create_dir_all(&output).map_err(|error| error.to_string())?;
-            let result = Command::new(cli).arg("-i").arg(game.join("maps/dl_midtown.vpk"))
+            let result = converter_command(&cli).arg("-i").arg(game.join("maps/dl_midtown.vpk"))
                 .arg("-o").arg(&output).args(["--vpk_filepath", "maps/dl_midtown/worldnodes/n0.vwnod_c", "--decompile"])
                 .output().map_err(|error| format!("Could not start the world exporter: {error}"))?;
             if !result.status.success() || !index.is_file() {
@@ -1001,7 +1014,7 @@ async fn prepare_deadlock_world_model(app: tauri::AppHandle, replay_path: String
             std::fs::create_dir_all(&output).map_err(|error| error.to_string())?;
             let archive = if resource.starts_with("maps/") { game.join("maps/dl_midtown.vpk") } else { game.join("pak01_dir.vpk") };
             let compiled = format!("{resource}_c");
-            let result = Command::new(cli).arg("-i").arg(archive).arg("-o").arg(output)
+            let result = converter_command(&cli).arg("-i").arg(archive).arg("-o").arg(output)
                 .arg("--vpk_filepath").arg(compiled)
                 .args(["--gltf_export_format", "glb", "--gltf_export_materials", "--gltf_textures_adapt"])
                 .output().map_err(|error| format!("Could not start the world exporter: {error}"))?;
@@ -1019,7 +1032,7 @@ async fn prepare_deadlock_world_model(app: tauri::AppHandle, replay_path: String
 #[tauri::command]
 async fn prepare_deadlock_world_models(app: tauri::AppHandle, replay_path: String, resources: Vec<String>) -> Result<Vec<Option<String>>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        if resources.is_empty() || resources.len() > 4 || resources.iter().any(|resource| {
+        if resources.is_empty() || resources.len() > 16 || resources.iter().any(|resource| {
             !(resource.starts_with("models/") || resource.starts_with("maps/dl_midtown/worldnodes/")) ||
             !resource.ends_with(".vmdl") || resource.contains("..") ||
             !resource.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'/' | b'_' | b'-' | b'.'))
@@ -1042,9 +1055,9 @@ async fn prepare_deadlock_world_models(app: tauri::AppHandle, replay_path: Strin
             let archive = if map_archive { game.join("maps/dl_midtown.vpk") } else { game.join("pak01_dir.vpk") };
             // Some resources may fail independently. Inspect the output files
             // even if the converter reports a nonzero exit status.
-            let _ = Command::new(cli).arg("-i").arg(archive).arg("-o").arg(&output)
+            let _ = converter_command(&cli).arg("-i").arg(archive).arg("-o").arg(&output)
                 .arg("--vpk_filepath").arg(missing.join(","))
-                .args(["--gltf_export_format", "glb", "--gltf_export_materials", "--gltf_textures_adapt", "--threads", "2", "--quiet"])
+                .args(["--gltf_export_format", "glb", "--gltf_export_materials", "--gltf_textures_adapt", "--threads", "1"])
                 .output().map_err(|error| format!("Could not start the world exporter: {error}"))?;
         }
         Ok(paths.iter().map(|path| if path.is_file() { path.to_str().map(str::to_string) } else { None }).collect())

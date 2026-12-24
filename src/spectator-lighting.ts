@@ -27,7 +27,7 @@ export class SpectatorSun {
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.shadowMap.autoUpdate = false;
     this.light.castShadow = true;
-    const size = Math.min(2048, renderer.capabilities.maxTextureSize);
+    const size = Math.min(1024, renderer.capabilities.maxTextureSize);
     this.light.shadow.mapSize.set(size, size);
     const camera = this.light.shadow.camera;
     camera.left = camera.bottom = -1400;
@@ -43,17 +43,17 @@ export class SpectatorSun {
   invalidate(): void { this.dirty = true; }
 
   update(eye: THREE.Vector3, replayTime: number): void {
-    const snap = (value: number) => Math.round(value / 32) * 32;
+    const snap = (value: number) => Math.round(value / 256) * 256;
     this.next.set(snap(eye.x), snap(eye.y), snap(eye.z - 64));
-    if (!this.next.equals(this.focus)) {
+    const now = performance.now();
+    if (!this.next.equals(this.focus) && (this.dirty || now - this.lastUpdate >= 100)) {
       this.focus.copy(this.next);
       this.light.target.position.copy(this.focus);
       this.light.position.copy(this.focus).add(this.offset);
       this.dirty = true;
     }
-    const now = performance.now();
     const elapsed = Math.abs(replayTime - this.lastReplayTime);
-    if (this.dirty || elapsed > 0.5 || (elapsed > 0.001 && now - this.lastUpdate >= 100)) {
+    if (this.dirty || (elapsed > 0.001 && now - this.lastUpdate >= 100)) {
       this.renderer.shadowMap.needsUpdate = true;
       this.lastUpdate = now;
       this.lastReplayTime = replayTime;

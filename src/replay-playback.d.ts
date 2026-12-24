@@ -2,6 +2,12 @@ export interface TimedReplaySnapshot { time_seconds: number }
 export function clearReplayInterpolationCache(): void;
 export function findSnapshotIndexAtOrBefore(snapshots: readonly TimedReplaySnapshot[], timeSeconds: number): number;
 export interface ReplayPlayerPosition { slot: number; x: number | null; y: number | null }
+export function isContinuousPlayerSegment(a: ReplayPlayerPosition | undefined, b: ReplayPlayerPosition | undefined, dt: number): boolean;
+export function playerTrailSegments(
+  snapshots: readonly (TimedReplaySnapshot & { players: readonly (ReplayPlayerPosition & { is_stale?: boolean })[] })[],
+  fromIndex: number, toIndex: number, startTime: number, endTime: number,
+  radius: number, viewport: { x: number; y: number; width: number; height: number },
+): Array<{ slot: number; from: { x: number; y: number }; to: { x: number; y: number } }>;
 export function interpolatePlayerPositions<T extends ReplayPlayerPosition>(
   snapshots: readonly (TimedReplaySnapshot & { players: readonly T[] })[],
   timeSeconds: number,
@@ -137,4 +143,3 @@ export function abilityEventsVisibleAtTime(
   events: readonly ReplayAbilityEvent[],
   timeSeconds: number,
 ): VisibleReplayAbilityEvent[];
-

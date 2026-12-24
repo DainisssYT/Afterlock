@@ -19,6 +19,45 @@ export function findSnapshotIndexAtOrBefore(snapshots, timeSeconds) {
   return result;
 }
 
+// A replay may omit a player for a while or reuse a slot after a teleport.
+// Interpolating across that break creates a false movement and a map wide trail.
+export function isContinuousPlayerSegment(a, b, dt) {
+  return !!a && !!b && !a.is_stale && !b.is_stale && dt > 0 && dt <= 3.5 &&
+    hasPosition(a) && hasPosition(b) &&
+    Math.hypot(b.x - a.x, b.y - a.y) <= Math.max(800, dt * 4500);
+}
+
+// Return world map coordinates for visible player trail segments. Kept pure
+// so trail clipping and discontinuities can be checked independently of canvas.
+export function playerTrailSegments(snapshots, fromIndex, toIndex, startTime, endTime, radius, viewport) {
+  if (!Array.isArray(snapshots) || !snapshots.length || !Number.isFinite(radius) || radius <= 0 ||
+      ![startTime, endTime].every(value => typeof value === "number" && !Number.isNaN(value)) ||
+      ![viewport?.x, viewport?.y, viewport?.width, viewport?.height].every(Number.isFinite) ||
+      endTime <= startTime || viewport.width <= 0 || viewport.height <= 0) return [];
+  const project = (x, y) => ({
+    x: viewport.x + (x + radius) / (2 * radius) * viewport.width,
+    y: viewport.y + (radius - y) / (2 * radius) * viewport.height,
+  });
+  const lines = [];
+  for (let i = Math.max(1, fromIndex + 1); i <= toIndex && i < snapshots.length; i++) {
+    const before = snapshots[i - 1], after = snapshots[i];
+    const dt = after.time_seconds - before.time_seconds;
+    if (!Number.isFinite(dt) || dt <= 0 || after.time_seconds <= startTime || before.time_seconds >= endTime) continue;
+    const lo = Math.max(0, (startTime - before.time_seconds) / dt);
+    const hi = Math.min(1, (endTime - before.time_seconds) / dt);
+    if (!(hi > lo)) continue;
+    const previous = new Map(before.players.map((player) => [player.slot, player]));
+    for (const player of after.players) {
+      const prior = previous.get(player.slot);
+      if (!isContinuousPlayerSegment(prior, player, dt)) continue;
+      const x = prior.x, y = prior.y, dx = player.x - x, dy = player.y - y;
+      lines.push({ slot: player.slot, from: project(x + dx * lo, y + dy * lo),
+        to: project(x + dx * hi, y + dy * hi) });
+    }
+  }
+  return lines;
+}
+
 export function interpolatePlayerPositions(snapshots, timeSeconds) {
   const index = findSnapshotIndexAtOrBefore(snapshots, timeSeconds);
   if (index < 0) return [];
@@ -36,7 +75,7 @@ export function interpolatePlayerPositions(snapshots, timeSeconds) {
 
   return current.players.map((player, index) => {
     const later = pairs[index];
-    if (!hasPosition(player) || !hasPosition(later)) return player;
+    if (!isContinuousPlayerSegment(player, later, next.time_seconds - current.time_seconds)) return player;
     if (player.x === later.x && player.y === later.y && player.z === later.z) return player;
     return {
       ...player,
@@ -372,4 +411,3 @@ export function abilityEventsVisibleAtTime(events, timeSeconds) {
   }
   return visible;
 }
-

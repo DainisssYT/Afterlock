@@ -29,6 +29,14 @@ resources per batch. Repeated placements share an instanced draw where possible;
 mirrored placements remain separate to preserve face orientation.
 The replay header name `start` is treated as Midtown, matching the map artwork
 loader. Other map names do not automatically load the Midtown world.
+World streaming batches local conversions, checks GLB bounds before decoding
+distant models, and limits resident resources. The budget is an estimate of
+CPU and GPU storage, not a hard limit on total application memory. A cold cache
+can still take time to populate; resources without usable location hints are
+probed in bounded batches near the spectator. The converter runs without a
+visible console window on Windows. The 2D trail uses consecutive recorded
+positions and breaks at missing samples and implausible jumps.
+
 World bounds are cached with the local game revision so later sessions can
 skip loading distant resources until the spectator approaches them.
 The spectator uses a moving region of directional shadows for loaded scenery
