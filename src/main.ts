@@ -2470,7 +2470,11 @@ function renderPlayerPerspective(timeSeconds: number): void {
         ? Math.hypot((player.x as number) - (previous.x as number),
             (player.y as number) - (previous.y as number)) / elapsed
         : 0;
-      return { ...player, speed };
+      const movementYaw = previous && hasWorldPosition(previous) && hasWorldPosition(player) && speed > 1
+        ? Math.atan2((player.y as number) - (previous.y as number),
+            (player.x as number) - (previous.x as number)) * 180 / Math.PI
+        : null;
+      return { ...player, speed, movement_yaw: movementYaw };
     });
     const markers3d: Perspective3DMarker[] = actors
       .filter((actor) => actor.kind !== "player")

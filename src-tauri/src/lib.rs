@@ -28,7 +28,12 @@ const VRF_CLI_RELEASE_URL: &str = "https://github.com/ValveResourceFormat/ValveR
 #[cfg(target_os = "windows")]
 const VRF_CLI_SHA256: &str = "baf2c34a5d6a7b8424a9f67444823871bdf585f3a3be8d1bd1c2e92974da41ba";
 const HERO_MODEL_PATHS: &str = include_str!("../hero-model-paths.json");
-const HERO_ANIMATION_FILTER: &str = "primary_stand_idle,primary_run_center,out_of_combat_stand_idle,out_of_combat_run_center,primary_idle_no_target,no_target_run_center,item_stand_idle,item_run_center";
+const HERO_ANIMATION_FILTER: &str = concat!(
+    "primary_stand_idle,primary_run_center,out_of_combat_stand_idle,out_of_combat_run_center,",
+    "primary_idle_no_target,no_target_run_center,item_stand_idle,item_run_center,",
+    "primary_run_s,primary_run_e,primary_run_w,out_of_combat_run_s,out_of_combat_run_e,out_of_combat_run_w,",
+    "no_target_run_s,no_target_run_e,no_target_run_w,item_run_s,item_run_e,item_run_w"
+);
 static LOCAL_MODEL_EXPORT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 const FIELD_SAMPLE_INTERVAL: u64 = 256;
@@ -871,7 +876,7 @@ async fn prepare_deadlock_hero_model(
             .join("Afterlock");
         let cli = source2viewer_cli(&cache_root)?;
         // Earlier exports could succeed without matching any animation clips.
-        let output_root = cache_root.join("DeadlockModels/hero-animations-v2");
+        let output_root = cache_root.join("DeadlockModels/hero-animations-v3");
         let model = export_local_model(&cli, &game_root, &output_root, resource_path,
             Some(HERO_ANIMATION_FILTER))?;
         model.to_str()

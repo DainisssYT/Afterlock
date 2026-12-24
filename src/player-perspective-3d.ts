@@ -16,6 +16,7 @@ export interface Perspective3DPlayer {
   max_health: number | null;
   is_stale: boolean;
   speed: number;
+  movement_yaw: number | null;
 }
 
 export interface Perspective3DMarker extends SpectatorMarker {
@@ -32,11 +33,20 @@ interface CharacterActor {
   root: THREE.Group;
   mixer: THREE.AnimationMixer;
   idle: THREE.AnimationAction | null;
-  run: THREE.AnimationAction | null;
+  runs: Map<RunDirection, THREE.AnimationAction>;
   current: THREE.AnimationAction | null;
 }
 
 const MAP_TEXTURE_Z = 0;
+type RunDirection = "forward" | "back" | "right" | "left";
+
+function runDirection(movementYaw: number | null, facingYaw: number): RunDirection {
+  if (movementYaw === null || !Number.isFinite(movementYaw)) return "forward";
+  const delta = (movementYaw - facingYaw) * Math.PI / 180;
+  const forward = Math.cos(delta), left = Math.sin(delta);
+  if (Math.abs(forward) >= Math.abs(left)) return forward >= 0 ? "forward" : "back";
+  return left >= 0 ? "left" : "right";
+}
 
 function yawDegrees(value: number | null): number {
   return Number.isFinite(value) ? (value as number) * Math.PI / 180 : 0;
@@ -149,15 +159,21 @@ export class PlayerPerspective3D {
       root.add(model);
       const mixer = new THREE.AnimationMixer(root);
       const idleClip = heroClip(asset.animations, ["primary_stand_idle", "out_of_combat_stand_idle", "primary_idle_no_target", "item_stand_idle"]);
-      const runClip = heroClip(asset.animations, ["primary_run_center", "out_of_combat_run_center", "no_target_run_center", "item_run_center"]);
+      const families = ["primary", "out_of_combat", "no_target", "item"];
+      const runClip = heroClip(asset.animations, families.map((family) => `${family}_run_center`));
       if (!idleClip || !runClip) this.staticHeroModels.add(heroId);
       const idle = idleClip ? mixer.clipAction(idleClip) : null;
-      const run = runClip ? mixer.clipAction(runClip) : null;
-      const current = idle ?? run;
+      const runs = new Map<RunDirection, THREE.AnimationAction>();
+      if (runClip) runs.set("forward", mixer.clipAction(runClip));
+      for (const [direction, suffix] of [["back", "s"], ["right", "e"], ["left", "w"]] as const) {
+        const clip = heroClip(asset.animations, families.map((family) => `${family}_run_${suffix}`));
+        if (clip) runs.set(direction, mixer.clipAction(clip));
+      }
+      const current = idle ?? runs.get("forward") ?? null;
       current?.play();
       this.playerLayer.add(root);
       this.characterActors.set(player.slot, {
-        heroId, root, mixer, idle, run, current,
+        heroId, root, mixer, idle, runs, current,
       });
       this.onModelReady();
     }).catch(() => {
@@ -295,8 +311,12 @@ export class PlayerPerspective3D {
       const actor = this.characterActors.get(player.slot);
       if (!actor || actor.heroId !== character.hero_id) continue;
       actor.root.position.set(player.x, player.y, player.z ?? options.floorZ);
-      actor.root.rotation.z = selected ? yaw : yawDegrees(player.camera_yaw);
-      const next = player.speed > 80 ? (actor.run ?? actor.current) : (actor.idle ?? actor.current);
+      const facing = selected ? options.camera.yaw : player.camera_yaw ?? 0;
+      actor.root.rotation.z = yawDegrees(facing);
+      const direction = runDirection(player.movement_yaw, facing);
+      const next = player.speed > 80
+        ? (actor.runs.get(direction) ?? actor.runs.get("forward") ?? actor.current)
+        : (actor.idle ?? actor.current);
       if (next && next !== actor.current) {
         actor.current?.stop();
         next.reset().play();
