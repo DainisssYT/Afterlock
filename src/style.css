@@ -1644,3 +1644,39 @@ td.class-name {
     flex-basis: 40px;
   }
 }
+
+
+/* Replay scrubbing stays inside the map fullscreen subtree. */
+.map-playback-controls {
+  position: absolute;
+  z-index: 5;
+  right: 12px;
+  bottom: 12px;
+  left: 12px;
+  padding: 8px 12px;
+  border: 1px solid rgba(89, 113, 134, 0.72);
+  border-radius: 10px;
+  background: rgba(13, 20, 28, 0.96);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+}
+
+.map-playback-controls[hidden] {
+  display: none;
+}
+
+.player-map-overlay.has-playback-controls {
+  padding-bottom: 82px;
+}
+
+@media (max-width: 820px) {
+  .map-playback-controls {
+    right: 8px;
+    bottom: 8px;
+    left: 8px;
+    padding: 7px 9px;
+  }
+
+  .player-map-overlay.has-playback-controls {
+    padding-bottom: 118px;
+  }
+}

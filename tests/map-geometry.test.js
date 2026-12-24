@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fitImageContain, projectWorldPosition, worldToMapFraction } from "../src/map-geometry.js";
+import { fitImageContain, getMapRenderPixelRatio, projectWorldPosition, worldToMapFraction } from "../src/map-geometry.js";
 
 const R = 10752;
 const viewport = { x: 20, y: 30, width: 400, height: 400 };
@@ -40,4 +40,21 @@ test("invalid image or viewport dimensions do not produce a drawable map", () =>
   assert.equal(fitImageContain(500, 500, NaN, 500), null);
   assert.equal(fitImageContain(500, -1, 500, 500), null);
   assert.equal(projectWorldPosition(0, 0, R, null), null);
+});
+
+
+test("map render resolution stays within the pixel budget on large fullscreen displays", () => {
+  const ratio = getMapRenderPixelRatio(3840, 2160, 1, 2, 4_000_000);
+  assert.ok(ratio < 1, "large fullscreen view should render below CSS pixel resolution");
+  assert.ok(3840 * 2160 * ratio * ratio <= 4_000_000 + 1);
+});
+
+test("map render resolution preserves device pixel ratio on smaller viewports", () => {
+  assert.equal(getMapRenderPixelRatio(800, 600, 2, 2), 2);
+  assert.equal(getMapRenderPixelRatio(1920, 1080, 1, 2), 1);
+});
+
+test("map render resolution safely falls back for invalid dimensions", () => {
+  assert.equal(getMapRenderPixelRatio(0, 1080, 2), 1);
+  assert.equal(getMapRenderPixelRatio(1920, 1080, 0), 1);
 });

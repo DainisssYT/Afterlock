@@ -7,7 +7,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 import infoIcon from "../assets/icons/tabler/info-circle.svg?url";
 import routeIcon from "../assets/icons/tabler/route.svg?url";
-import { fitImageContain, projectWorldPosition, worldToMapFraction } from "./map-geometry.js";
+import { fitImageContain, getMapRenderPixelRatio, projectWorldPosition, worldToMapFraction } from "./map-geometry.js";
 import { buildMapEndpointUrl, getTrustedMapImageUrl, isCurrentMapLoad } from "./map-assets.js";
 import { abilityEventsVisibleAtTime, advanceReplayTime, clearReplayInterpolationCache, estimateElevationBaseline, filterPlausibleDeathEvents, findSnapshotIndexAtOrBefore, getCampTimersAtTime, indexStaticMapMarkerRemovals, interpolateMapObjects, interpolatePlayerPositions, projectilesVisibleAtTime, scaleForElevation } from "./replay-playback.js";
 import { createPerspectiveProjector, interpolatePlayerPerspective, type PerspectiveProjector } from "./player-perspective.js";
@@ -296,6 +296,7 @@ const playerMapTunnelsImage = byId<HTMLImageElement>("player-map-tunnels");
 const playerMapRatTunnelsImage = byId<HTMLImageElement>("player-map-rat-tunnels");
 const playerMapCanvas = byId<HTMLCanvasElement>("player-map-canvas");
 const playerMapOverlay = byId<HTMLDivElement>("player-map-overlay");
+const mapPlaybackControls = byId<HTMLDivElement>("map-playback-controls");
 const mapFullscreenButton = byId<HTMLButtonElement>("map-fullscreen");
 const mapLoadMessage = byId<HTMLDivElement>("map-load-message");
 const mapLoadText = byId<HTMLParagraphElement>("map-load-text");
@@ -396,6 +397,7 @@ let isPlaying = false;
 let playbackFrameHandle: number | undefined;
 let lastPlaybackFrameMs: number | undefined;
 let lastInspectorRefreshMs: number | undefined;
+let lastMapRenderMs: number | undefined;
 let lastRenderedSnapshotIndex = -1;
 let playbackElapsedSeconds = 0;
 let playbackSpeed = 1;
@@ -439,9 +441,7 @@ function getCanvasSize(canvas: HTMLCanvasElement): { width: number; height: numb
 }
 
 function renderPixelRatio(width: number, height: number, maximum = 2): number {
-  // Bound the number of pixels copied each frame, especially in full screen.
-  return Math.min(window.devicePixelRatio || 1, maximum,
-    Math.max(1, Math.sqrt(4_000_000 / (width * height))));
+  return getMapRenderPixelRatio(width, height, window.devicePixelRatio || 1, maximum);
 }
 
 function setStatus(message: string): void {
@@ -476,6 +476,8 @@ function showBusy(fileName: string): void {
   mapLoadMessage.hidden = true;
   dropState.hidden = true;
   results.hidden = true;
+  mapPlaybackControls.hidden = true;
+  playerMapOverlay.classList.remove("has-playback-controls");
   analysisState.hidden = false;
   byId<HTMLHeadingElement>("analysis-title").textContent = `Inspecting ${fileName}`;
   analysisProgress.textContent = "Reading replay metadata and preloading player positions at up to 30 samples per second…";
@@ -2645,7 +2647,7 @@ function updatePlaybackButton(): void {
   playbackSpeedSelect.disabled = currentPlayerSnapshots.length < 2;
 }
 
-function stopPlayback(): void {
+function stopPlayback(renderMap = false): void {
   const wasPlaying = isPlaying;
   isPlaying = false;
   if (playbackFrameHandle !== undefined) {
@@ -2654,10 +2656,12 @@ function stopPlayback(): void {
   }
   lastPlaybackFrameMs = undefined;
   lastInspectorRefreshMs = undefined;
+  lastMapRenderMs = undefined;
   if (wasPlaying && currentPlayerSnapshots.length) {
     if (lastRenderedSnapshotIndex !== currentSnapshotIndex) {
       renderPlayerSnapshot(currentSnapshotIndex, true, false);
     }
+    if (renderMap) renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
     updatePlaybackReadout(playbackElapsedSeconds);
     updateReplayTimeline(playbackElapsedSeconds);
   }
@@ -2672,11 +2676,11 @@ function advancePlaybackFrame(nowMs: number): void {
     return;
   }
 
+  const finalTime = currentPlayerSnapshots[currentPlayerSnapshots.length - 1]?.time_seconds ?? 0;
   if (lastPlaybackFrameMs === undefined) {
     lastPlaybackFrameMs = nowMs;
   } else {
     const elapsed = Math.max(0, (nowMs - lastPlaybackFrameMs) / 1000);
-    const finalTime = currentPlayerSnapshots[currentPlayerSnapshots.length - 1]?.time_seconds ?? 0;
     playbackElapsedSeconds = advanceReplayTime(
       playbackElapsedSeconds,
       elapsed,
@@ -2693,9 +2697,15 @@ function advancePlaybackFrame(nowMs: number): void {
   const nextIndex = Math.max(currentSnapshotIndex, targetIndex);
 
   currentSnapshotIndex = nextIndex;
-  renderPlayerMap(nextIndex, playbackElapsedSeconds);
+  const shouldRenderMap = lastMapRenderMs === undefined ||
+    nowMs - lastMapRenderMs >= 1000 / 30 ||
+    playbackElapsedSeconds >= finalTime;
+  if (shouldRenderMap) {
+    renderPlayerMap(nextIndex, playbackElapsedSeconds);
+    lastMapRenderMs = nowMs;
+  }
   updateReplayProgress(playbackElapsedSeconds);
-  // The map follows every display frame; the diagnostic table needs fewer updates.
+  // Keep the animated map responsive without redrawing its full scene at display refresh rates.
   if (lastInspectorRefreshMs === undefined || nowMs - lastInspectorRefreshMs >= 100) {
     if (lastRenderedSnapshotIndex !== nextIndex) renderPlayerSnapshot(nextIndex, true, false);
     updatePlaybackReadout(playbackElapsedSeconds);
@@ -2720,6 +2730,7 @@ function startPlayback(): void {
   isPlaying = true;
   lastPlaybackFrameMs = undefined;
   lastInspectorRefreshMs = undefined;
+  lastMapRenderMs = undefined;
   updatePlaybackButton();
   playbackFrameHandle = window.requestAnimationFrame(advancePlaybackFrame);
 }
@@ -2906,6 +2917,9 @@ function renderReport(report: ReplayPreflightReport): void {
   playerSnapshotSlider.max = String(Math.max(0, currentPlayerSnapshots.length - 1));
   playerSnapshotSlider.value = "0";
   playerSnapshotSlider.disabled = currentPlayerSnapshots.length === 0;
+  const hasPlaybackControls = currentPlayerSnapshots.length > 0;
+  mapPlaybackControls.hidden = !hasPlaybackControls;
+  playerMapOverlay.classList.toggle("has-playback-controls", hasPlaybackControls);
   byId<HTMLSpanElement>("player-snapshot-count").textContent =
     currentPlayerSnapshots.length.toLocaleString();
   playToggle.disabled = currentPlayerSnapshots.length < 2;
@@ -3033,6 +3047,8 @@ function clearReplay(): void {
   playerSnapshotSlider.disabled = true;
   renderPlayerSnapshot(0);
   results.hidden = true;
+  mapPlaybackControls.hidden = true;
+  playerMapOverlay.classList.remove("has-playback-controls");
   analysisState.hidden = true;
   dropState.hidden = false;
   clearButton.disabled = true;
@@ -3096,7 +3112,7 @@ playerSnapshotSlider.addEventListener("input", () => {
 
 playToggle.addEventListener("click", () => {
   if (isPlaying) {
-    stopPlayback();
+    stopPlayback(true);
   } else {
     startPlayback();
   }
