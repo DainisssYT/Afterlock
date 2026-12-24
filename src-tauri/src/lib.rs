@@ -8,11 +8,26 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
+#[cfg(target_os = "windows")]
+use std::io::Cursor;
 use tempfile::NamedTempFile;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
+#[cfg(target_os = "windows")]
+use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+#[cfg(target_os = "windows")]
+use sha2::{Digest, Sha256};
 use tauri::Emitter;
+use tauri::Manager;
+
+#[cfg(target_os = "windows")]
+const VRF_CLI_RELEASE_URL: &str = "https://github.com/ValveResourceFormat/ValveResourceFormat/releases/download/21.2/cli-windows-x64.zip";
+#[cfg(target_os = "windows")]
+const VRF_CLI_SHA256: &str = "baf2c34a5d6a7b8424a9f67444823871bdf585f3a3be8d1bd1c2e92974da41ba";
+const HERO_MODEL_PATHS: &str = include_str!("../hero-model-paths.json");
+static LOCAL_MODEL_EXPORT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 const FIELD_SAMPLE_INTERVAL: u64 = 256;
 const PLAYER_PAWN_CLASS: &str = "CCitadelPlayerPawn";
@@ -663,6 +678,192 @@ fn open_external_url(url: String) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("Could not open the Afterlock release: {error}"))
+}
+
+fn steam_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for variable in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] {
+        if let Ok(value) = std::env::var(variable) {
+            let base = PathBuf::from(value);
+            roots.push(if variable == "LOCALAPPDATA" {
+                base.join("Steam")
+            } else {
+                base.join("Steam")
+            });
+        }
+    }
+    if let Ok(user_profile) = std::env::var("USERPROFILE") {
+        roots.push(PathBuf::from(user_profile).join(".steam/steam"));
+    }
+
+    let mut libraries = Vec::new();
+    for root in &roots {
+        let library_file = root.join("steamapps/libraryfolders.vdf");
+        let Ok(contents) = std::fs::read_to_string(library_file) else { continue };
+        for line in contents.lines().filter(|line| line.contains("\"path\"")) {
+            let Some(after_key) = line.split("\"path\"").nth(1) else { continue };
+            let mut quoted = after_key.split('"').filter(|part| !part.trim().is_empty());
+            let Some(path) = quoted.next() else { continue };
+            libraries.push(PathBuf::from(path.replace("\\\\", "\\")));
+        }
+    }
+    roots.extend(libraries);
+    roots.sort();
+    roots.dedup();
+    roots
+}
+
+fn has_deadlock_vpk(path: &Path) -> bool {
+    path.join("pak01_dir.vpk").is_file()
+}
+
+fn find_deadlock_citadel(replay_path: &str) -> Result<PathBuf, String> {
+    let replay = Path::new(replay_path);
+    let replay_start = if replay.is_file() { replay.parent() } else { Some(replay) };
+    if let Some(start) = replay_start {
+        for ancestor in start.ancestors() {
+            if has_deadlock_vpk(ancestor) {
+                return Ok(ancestor.to_path_buf());
+            }
+            let candidate = ancestor.join("game/citadel");
+            if has_deadlock_vpk(&candidate) {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    for steam_root in steam_roots() {
+        let candidate = steam_root.join("steamapps/common/Deadlock/game/citadel");
+        if has_deadlock_vpk(&candidate) {
+            return Ok(candidate);
+        }
+    }
+    Err("Afterlock could not find Deadlock's local VPK files. Keep the Steam install in its library folder and reload the replay.".to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn source2viewer_cli(cache_root: &Path) -> Result<PathBuf, String> {
+    let install_dir = cache_root.join("third-party/source2viewer/21.2");
+    let cli_path = install_dir.join("Source2Viewer-CLI.exe");
+    if cli_path.is_file() {
+        return Ok(cli_path);
+    }
+
+    std::fs::create_dir_all(&install_dir)
+        .map_err(|error| format!("Could not prepare Source 2 Viewer: {error}"))?;
+    let response = ureq::get(VRF_CLI_RELEASE_URL)
+        .set("User-Agent", "Afterlock-local-model-export")
+        .timeout(Duration::from_secs(120))
+        .call()
+        .map_err(|error| format!("Could not download the official Source 2 Viewer CLI: {error}"))?;
+    let mut archive_bytes = Vec::new();
+    response
+        .into_reader()
+        .take(80 * 1024 * 1024)
+        .read_to_end(&mut archive_bytes)
+        .map_err(|error| format!("Could not read the Source 2 Viewer download: {error}"))?;
+    let digest = format!("{:x}", Sha256::digest(&archive_bytes));
+    if digest != VRF_CLI_SHA256 {
+        return Err("The Source 2 Viewer download did not match its published SHA-256. No files were extracted.".to_string());
+    }
+
+    let mut archive = zip::ZipArchive::new(Cursor::new(archive_bytes))
+        .map_err(|error| format!("The Source 2 Viewer release was not a valid ZIP file: {error}"))?;
+    archive
+        .extract(&install_dir)
+        .map_err(|error| format!("Could not extract Source 2 Viewer: {error}"))?;
+    if !cli_path.is_file() {
+        return Err("The Source 2 Viewer archive did not contain its Windows CLI executable.".to_string());
+    }
+    Ok(cli_path)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn source2viewer_cli(_cache_root: &Path) -> Result<PathBuf, String> {
+    Err("Local Deadlock model conversion is currently supported on Windows x64 only.".to_string())
+}
+
+fn export_hero_model(
+    cli: &Path,
+    game_root: &Path,
+    output_root: &Path,
+    resource_path: &str,
+) -> Result<PathBuf, String> {
+    let output_path = output_root.join(resource_path).with_extension("glb");
+    if output_path.is_file() && std::fs::metadata(&output_path).map(|meta| meta.len() > 4096).unwrap_or(false) {
+        return Ok(output_path);
+    }
+    std::fs::create_dir_all(output_root)
+        .map_err(|error| format!("Could not prepare the local model cache: {error}"))?;
+
+    let pak = game_root.join("pak01_dir.vpk");
+    let run_export = |with_animations: bool| {
+        let mut command = Command::new(cli);
+        command
+            .arg("-i").arg(&pak)
+            .arg("-o").arg(output_root)
+            .arg("--vpk_filepath").arg(resource_path)
+            .arg("--gltf_export_format").arg("glb")
+            .arg("--gltf_export_materials")
+            .arg("--gltf_textures_adapt");
+        if with_animations {
+            command.arg("--gltf_animation_list").arg("primary_stand_idle,primary_run_center");
+        }
+        command.output()
+    };
+    let first_attempt = run_export(true)
+        .map_err(|error| format!("Could not start Source 2 Viewer: {error}"))?;
+    if !first_attempt.status.success() {
+        let retry = run_export(false)
+            .map_err(|error| format!("Could not start Source 2 Viewer: {error}"))?;
+        if !retry.status.success() {
+            let output = String::from_utf8_lossy(&retry.stderr);
+            let message = output.lines().rev().take(6).collect::<Vec<_>>().join(" ");
+            return Err(if message.is_empty() {
+                "Source 2 Viewer could not export this hero model from the installed Deadlock files.".to_string()
+            } else {
+                format!("Source 2 Viewer could not export this hero model: {message}")
+            });
+        }
+    }
+    if !output_path.is_file() {
+        return Err("Source 2 Viewer finished without writing the hero GLB file.".to_string());
+    }
+    Ok(output_path)
+}
+
+#[tauri::command]
+async fn prepare_deadlock_hero_model(
+    app: tauri::AppHandle,
+    hero_id: i64,
+    replay_path: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _asset_lock = LOCAL_MODEL_EXPORT_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .map_err(|error| format!("Could not lock the local Deadlock model cache: {error}"))?;
+        let model_paths: BTreeMap<String, String> = serde_json::from_str(HERO_MODEL_PATHS)
+            .map_err(|error| format!("Afterlock's Deadlock hero catalogue is invalid: {error}"))?;
+        let resource_path = model_paths
+            .get(&hero_id.to_string())
+            .ok_or_else(|| format!("No Deadlock model path is known for hero ID {hero_id}."))?;
+        if resource_path.contains("/gen_man/") {
+            return Err("Deadlock does not provide a playable hero model for this hero ID yet.".to_string());
+        }
+        let game_root = find_deadlock_citadel(&replay_path)?;
+        let cache_root = app.path().app_cache_dir()
+            .map_err(|error| format!("Could not locate Afterlock's local model cache: {error}"))?
+            .join("Afterlock");
+        let cli = source2viewer_cli(&cache_root)?;
+        let output_root = cache_root.join("DeadlockModels");
+        let model = export_hero_model(&cli, &game_root, &output_root, resource_path)?;
+        model.to_str()
+            .map(str::to_string)
+            .ok_or_else(|| "The exported model path is not valid UTF-8.".to_string())
+    })
+    .await
+    .map_err(|error| format!("Deadlock model export worker failed: {error}"))?
 }
 
 fn is_relevant_class(class_name: &str) -> bool {
@@ -1804,8 +2005,11 @@ mod tests {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![inspect_replay, open_external_url])
+        .invoke_handler(tauri::generate_handler![
+            inspect_replay,
+            open_external_url,
+            prepare_deadlock_hero_model
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Afterlock");
 }
-

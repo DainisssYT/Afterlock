@@ -11,6 +11,7 @@ import { fitImageContain, getMapRenderPixelRatio, projectWorldPosition, worldToM
 import { buildMapEndpointUrl, getTrustedMapImageUrl, isCurrentMapLoad } from "./map-assets.js";
 import { abilityEventsVisibleAtTime, advanceReplayTime, clearReplayInterpolationCache, estimateElevationBaseline, filterPlausibleDeathEvents, findSnapshotIndexAtOrBefore, getCampTimersAtTime, indexStaticMapMarkerRemovals, interpolateMapObjects, interpolatePlayerPositions, projectilesVisibleAtTime, scaleForElevation } from "./replay-playback.js";
 import { createPerspectiveProjector, interpolatePlayerPerspective, type PerspectiveProjector } from "./player-perspective.js";
+import { PlayerPerspective3D, type Perspective3DMarker, type Perspective3DPlayer } from "./player-perspective-3d.js";
 
 interface CountRow {
   name: string;
@@ -278,6 +279,7 @@ const playerFollowPanel = byId<HTMLElement>("player-follow-panel");
 const playerFollowHeader = byId<HTMLElement>("player-follow-header");
 const playerFollowName = byId<HTMLSpanElement>("player-follow-name");
 const playerFollowCanvas = byId<HTMLCanvasElement>("player-follow-canvas");
+const playerFollow3dCanvas = byId<HTMLCanvasElement>("player-follow-3d-canvas");
 const playerFollowSceneMessage = byId<HTMLDivElement>("player-follow-scene-message");
 const playerFollowStatus = byId<HTMLSpanElement>("player-follow-status");
 const playerFollowExpandButton = byId<HTMLButtonElement>("player-follow-expand");
@@ -316,6 +318,16 @@ const replayTimelineTime = byId<HTMLSpanElement>("replay-timeline-time");
 
 byId<HTMLImageElement>("info-icon").src = infoIcon;
 byId<HTMLImageElement>("route-icon").src = routeIcon;
+
+let playerPerspective3d: PlayerPerspective3D | null = null;
+try {
+  playerPerspective3d = new PlayerPerspective3D(
+    playerFollow3dCanvas,
+    () => renderPlayerPerspective(playbackElapsedSeconds),
+  );
+} catch {
+  playerFollow3dCanvas.hidden = true;
+}
 
 function loadInstalledVersion(): void {
   if (!("__TAURI_INTERNALS__" in window)) {
@@ -441,6 +453,7 @@ let currentSnapshotIndex = 0;
 let mapTeamOrder: number[] = [];
 let currentReplayMapName = "";
 let currentReplayBuildNumber = "";
+let currentReplayPath = "";
 let deadlockMapRadius = 0;
 let deadlockMapAssetVersion: number | null = null;
 let deadlockMapAssetsReady = false;
@@ -2203,6 +2216,9 @@ function renderPlayerPerspective(timeSeconds: number): void {
     getPlayersAtTime(timeSeconds),
   );
   if (!sample || !hasWorldPosition(sample)) {
+    playerFollow3dCanvas.hidden = true;
+    playerFollowCanvas.hidden = false;
+    playerFollowPanel.querySelector(".player-follow-scene")?.classList.remove("is-3d");
     setTextIfChanged(playerFollowName, "Player " + (selectedPlayerSlot + 1));
     setTextIfChanged(playerFollowStatus, "No player position at this replay time");
     playerFollowSceneMessage.hidden = false;
@@ -2388,6 +2404,58 @@ function renderPlayerPerspective(timeSeconds: number): void {
   context.stroke();
   context.restore();
 
+  let perspective3dStatus = "";
+  let is3dRendered = false;
+  if (playerPerspective3d) {
+    const previousPlayers = getPlayersAtTime(Math.max(0, timeSeconds - 0.12));
+    const players3d: Perspective3DPlayer[] = players.map((player) => {
+      const previous = previousPlayers.find((candidate) => candidate.slot === player.slot);
+      const elapsed = Math.min(0.12, Math.max(0.001, timeSeconds));
+      const speed = previous && hasWorldPosition(previous) && hasWorldPosition(player)
+        ? Math.hypot((player.x as number) - (previous.x as number),
+            (player.y as number) - (previous.y as number)) / elapsed
+        : 0;
+      return { ...player, speed };
+    });
+    const markers3d: Perspective3DMarker[] = actors
+      .filter((actor) => actor.kind !== "player")
+      .map((actor) => ({
+        kind: actor.kind,
+        x: actor.x,
+        y: actor.y,
+        z: actor.z,
+        colour: actor.colour,
+        stale: actor.stale,
+      }));
+    try {
+      is3dRendered = playerPerspective3d.render({
+        width: rect.width,
+        height: rect.height,
+        radius: deadlockMapRadius,
+        replayPath: currentReplayPath,
+        mapTexture: getPerspectiveTexture(),
+        camera: {
+          x: camera.x,
+          y: camera.y,
+          z: camera.z,
+          yaw: camera.camera_yaw,
+          pitch: camera.camera_pitch,
+        },
+        localSlot: selectedPlayerSlot,
+        localHeroId: sample.hero_id,
+        players: players3d,
+        markers: markers3d,
+        floorZ: replayElevationBaselineZ ?? (sample.z ?? 0),
+      });
+      perspective3dStatus = playerPerspective3d.status;
+    } catch (error) {
+      perspective3dStatus = error instanceof Error ? error.message : String(error);
+    }
+  }
+  playerFollow3dCanvas.hidden = !is3dRendered;
+  playerFollowCanvas.hidden = is3dRendered;
+  playerFollowPanel.querySelector(".player-follow-scene")?.classList.toggle("is-3d", is3dRendered);
+
   const selectedLabel = "PLAYER " + (selectedPlayerSlot + 1) +
     " · HERO " + (sample.hero_id ?? "UNKNOWN");
   setTextIfChanged(playerFollowName, selectedLabel);
@@ -2397,14 +2465,16 @@ function renderPlayerPerspective(timeSeconds: number): void {
   const status = (hasRecordedCamera
     ? "Recorded hero camera · "
     : "Estimated facing direction · ") + formatReplayClock(timeSeconds) + healthReadout +
-    (sample.is_stale ? " · LAST SEEN" : "");
+    (sample.is_stale ? " · LAST SEEN" : "") +
+    (is3dRendered && perspective3dStatus ? " · " + perspective3dStatus : "");
   setTextIfChanged(playerFollowStatus, status);
   playerFollowSceneMessage.hidden = false;
-  setTextIfChanged(playerFollowSceneMessage,
-    (hasRecordedCamera
+  setTextIfChanged(playerFollowSceneMessage, is3dRendered
+    ? "3D Deadlock hero models and replay actors · Static buildings use the top-down game map texture because the replay contains no baked world geometry."
+    : (hasRecordedCamera
       ? "Recorded camera orientation"
       : "Camera angle missing; orientation estimated from movement") +
-    " · Reconstructed from the minimap texture and replay entities; full game geometry and hero models are not in the replay sample.");
+      " · Reconstructed from the minimap texture and replay entities; local Deadlock models are loading when available.");
 }
 
 const playerMarkerSprites = new Map<string, HTMLCanvasElement>();
@@ -3114,6 +3184,7 @@ async function inspectReplay(path: string): Promise<void> {
   }
 
   showBusy(fileName);
+  currentReplayPath = path;
 
   const inspectionId = ++nextInspectionId;
   activeInspectionId = inspectionId;
@@ -3163,6 +3234,7 @@ async function inspectReplay(path: string): Promise<void> {
     campTimerDataAvailable = false;
     replayElevationBaselineZ = null;
     currentReplayBuildNumber = "";
+    currentReplayPath = "";
     const message = typeof error === "string" ? error : String(error);
     showError(message || "Replay inspection failed.");
   }
@@ -3183,6 +3255,7 @@ function clearReplay(): void {
   campTimerDataAvailable = false;
   replayElevationBaselineZ = null;
   currentReplayBuildNumber = "";
+  currentReplayPath = "";
   playerSampleBatches.clear();
   mapObjectSampleBatches.clear();
   replaySampleChunkWaiter?.();
@@ -3435,5 +3508,4 @@ if ("__TAURI_INTERNALS__" in window) {
 } else {
   setStatus("Run the desktop app to inspect local replay files.");
 }
-
 

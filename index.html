@@ -89,7 +89,7 @@
               <div class="player-map-footer">
                 <div class="player-map-legend" id="player-map-legend" aria-label="Player marker legend"></div>
                 <p id="map-source-text">Map artwork is loaded from Deadlock game-file assets. Player positions use the game's world-to-minimap coordinate transform.</p>
-                <p class="map-credit">Deadlock models and game content © Valve. Unofficial fan project; not affiliated with or endorsed by Valve.</p>
+                <p class="map-credit">Deadlock models and game content © Valve. Afterlock is an unofficial fan project, not affiliated with or endorsed by Valve. Hero models are converted from your Steam install on this PC.</p>
               </div>
             </div>
               <div class="snapshot-controls map-playback-controls" id="map-playback-controls" hidden role="group" aria-label="Replay timeline and playback controls">
@@ -125,6 +125,7 @@
               </header>
               <div class="player-follow-scene">
                 <canvas id="player-follow-canvas" aria-label="Reconstructed 3D perspective from the selected hero camera"></canvas>
+                <canvas id="player-follow-3d-canvas" hidden aria-label="3D Deadlock replay scene using locally converted hero models"></canvas>
                 <div class="player-follow-scene-message" id="player-follow-scene-message" hidden></div>
               </div>
               <div class="player-follow-footer" id="player-follow-footer">
@@ -302,5 +303,4 @@
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
-
 

@@ -16,6 +16,10 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
 # Exact pin: Boon 0.21.0 adds the verified Urn carrier and live entity state trackers.
 boon-deadlock = "=0.21.0"
 boon-proto = "0.4"
@@ -23,3 +27,4 @@ prost = "0.14"
 bzip2 = "0.5.2"
 tempfile = "3.23"
 zstd = "0.13"
+
