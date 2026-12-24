@@ -1,0 +1,329 @@
+import * as THREE from "three";
+import { GLTFLoader, type GLTF } from "three/addons/loaders/GLTFLoader.js";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { parseDeadlockWorldIndex, type SourceTransform, type WorldModel } from "./deadlock-world-index.js";
+
+const UNITS_PER_METER = 1 / 0.0254; // Source 2 Viewer exports glTF in meters.
+const GLTF_TO_SOURCE = new THREE.Matrix4().set(
+  0, 0, UNITS_PER_METER, 0,
+  UNITS_PER_METER, 0, 0, 0,
+  0, UNITS_PER_METER, 0, 0,
+  0, 0, 0, 1,
+);
+const LOAD_DISTANCE = 8_000;
+const CELL_MARGIN = 2_000;
+
+export function gltfToSourceMatrix(): THREE.Matrix4 { return GLTF_TO_SOURCE.clone(); }
+
+// GLB exports can reference adjacent PNGs. Resolve them through Tauri's asset
+// protocol as well as the GLB itself, including on Windows paths.
+export async function loadLocalGlb(path: string): Promise<GLTF> {
+  const response = await fetch(convertFileSrc(path));
+  if (!response.ok) throw new Error(`Could not read the local model (${response.status}).`);
+  const directory = path.replace(/\\/g, "/").replace(/\/[^/]*$/, "");
+  const manager = new THREE.LoadingManager();
+  manager.setURLModifier((url) => {
+    if (/^(?:data:|blob:)/i.test(url)) return url;
+    return convertFileSrc(`${directory}/${decodeURIComponent(url)}`);
+  });
+  return new GLTFLoader(manager).parseAsync(await response.arrayBuffer(), "");
+}
+
+function placement(transform: SourceTransform | null): THREE.Matrix4 {
+  if (!transform) return GLTF_TO_SOURCE.clone();
+  const t = transform;
+  return new THREE.Matrix4().set(
+    t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7],
+    t[8], t[9], t[10], t[11], 0, 0, 0, 1,
+  ).multiply(GLTF_TO_SOURCE);
+}
+
+interface Entry {
+  resource: string;
+  placements: WorldModel[];
+  bounds: THREE.Box3 | null;
+  group: THREE.Group | null;
+  loadedAt: THREE.Vector3 | null;
+  failed: boolean;
+  hints: THREE.Vector3[];
+}
+
+function disposeTree(root: THREE.Object3D): void {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+  root.traverse((object) => {
+    if (!(object instanceof THREE.Mesh)) return;
+    geometries.add(object.geometry);
+    for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
+      materials.add(material);
+      for (const value of Object.values(material)) if (value instanceof THREE.Texture) textures.add(value);
+    }
+  });
+  geometries.forEach((geometry) => geometry.dispose());
+  materials.forEach((material) => material.dispose());
+  textures.forEach((texture) => texture.dispose());
+}
+
+function compactGeometry(source: THREE.BufferGeometry): THREE.BufferGeometry {
+  const indices = source.getIndex();
+  if (!indices) return source.clone();
+  const remap = new Map<number, number>();
+  const mapped: number[] = [];
+  for (let i = 0; i < indices.count; i++) {
+    const old = indices.getX(i);
+    let next = remap.get(old);
+    if (next === undefined) { next = remap.size; remap.set(old, next); }
+    mapped.push(next);
+  }
+  const result = new THREE.BufferGeometry();
+  for (const [name, attribute] of Object.entries(source.attributes)) {
+    const values = new Float32Array(remap.size * attribute.itemSize);
+    for (const [old, next] of remap) {
+      for (let component = 0; component < attribute.itemSize; component++) {
+        values[next * attribute.itemSize + component] = attribute.getComponent(old, component);
+      }
+    }
+    result.setAttribute(name, new THREE.BufferAttribute(values, attribute.itemSize));
+  }
+  result.setIndex(mapped);
+  result.computeBoundingBox();
+  result.computeBoundingSphere();
+  return result;
+}
+
+// Drop the full-city source buffers after keeping the nearby draw calls. Materials
+// and textures used by the retained meshes remain alive until the cell is released.
+function releaseSource(asset: GLTF, retained: THREE.Group): void {
+  const usedMaterials = new Set<THREE.Material>();
+  const usedTextures = new Set<THREE.Texture>();
+  retained.traverse((object) => {
+    if (!(object instanceof THREE.Mesh)) return;
+    for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
+      usedMaterials.add(material);
+      for (const value of Object.values(material)) if (value instanceof THREE.Texture) usedTextures.add(value);
+    }
+  });
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+  asset.scene.traverse((object) => {
+    if (!(object instanceof THREE.Mesh)) return;
+    geometries.add(object.geometry);
+    for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
+      if (!usedMaterials.has(material)) materials.add(material);
+      for (const value of Object.values(material)) {
+        if (value instanceof THREE.Texture && !usedTextures.has(value)) textures.add(value);
+      }
+    }
+  });
+  geometries.forEach((geometry) => geometry.dispose());
+  materials.forEach((material) => material.dispose());
+  textures.forEach((texture) => texture.dispose());
+}
+
+function tightenBounds(asset: GLTF): void {
+  const seen = new Set<THREE.BufferGeometry>();
+  const vertex = new THREE.Vector3();
+  asset.scene.traverse((object) => {
+    if (!(object instanceof THREE.Mesh) || seen.has(object.geometry)) return;
+    const geometry = object.geometry;
+    seen.add(geometry);
+    const position = geometry.getAttribute("position");
+    const indices = geometry.getIndex();
+    if (!position || !indices) return;
+    // Exported draw calls often share a whole-city vertex buffer. Bounds from
+    // the indices keep each fragment's frustum culling local to its geometry.
+    const bounds = new THREE.Box3();
+    for (let i = 0; i < indices.count; i++) {
+      vertex.fromBufferAttribute(position, indices.getX(i));
+      bounds.expandByPoint(vertex);
+    }
+    if (!bounds.isEmpty()) {
+      geometry.boundingBox = bounds;
+      geometry.boundingSphere = bounds.getBoundingSphere(new THREE.Sphere());
+    }
+  });
+}
+
+function makeGroup(asset: GLTF, placements: WorldModel[], camera: THREE.Vector3): { group: THREE.Group; bounds: THREE.Box3 } {
+  const group = new THREE.Group();
+  const bounds = new THREE.Box3();
+  const compact = new Map<THREE.BufferGeometry, THREE.BufferGeometry>();
+  const tintCache = new Map<THREE.Material, Map<string, THREE.Material>>();
+  asset.scene.updateMatrixWorld(true);
+  const primitives = new Map<number, THREE.Mesh>();
+  const meshes: THREE.Mesh[] = [];
+  asset.scene.traverse((object) => {
+    if (!(object instanceof THREE.Mesh)) return;
+    meshes.push(object);
+    // Three's loader records primitive indices, although @types/three does not
+    // include this field in GLTFReference.
+    const association = asset.parser.associations.get(object) as
+      (ReturnType<typeof asset.parser.associations.get> & { primitives?: number });
+    if (association?.primitives !== undefined) primitives.set(association.primitives, object);
+  });
+  const add = (source: THREE.Mesh, matrix: THREE.Matrix4, tint: number[] = []): void => {
+    if (!source.geometry.boundingBox) source.geometry.computeBoundingBox();
+    if (!source.geometry.boundingBox) return;
+    const box = source.geometry.boundingBox.clone().applyMatrix4(matrix);
+    bounds.union(box);
+    if (box.distanceToPoint(camera) > LOAD_DISTANCE + CELL_MARGIN) return;
+    let geometry = compact.get(source.geometry);
+    if (!geometry) { geometry = compactGeometry(source.geometry); compact.set(source.geometry, geometry); }
+    const material = (original: THREE.Material): THREE.Material => {
+      if (!(original instanceof THREE.MeshStandardMaterial) || tint.length < 3 ||
+          tint.slice(0, 3).every((value) => value === 255)) return original;
+      const key = tint.slice(0, 3).join(",");
+      const variants = tintCache.get(original) ?? new Map<string, THREE.Material>();
+      const existing = variants.get(key);
+      if (existing) return existing;
+      const copy = original.clone();
+      copy.color.multiply(new THREE.Color().setRGB(...tint.slice(0, 3).map((v) => v / 255) as [number, number, number]));
+      variants.set(key, copy);
+      tintCache.set(original, variants);
+      return copy;
+    };
+    const mesh = new THREE.Mesh(geometry, Array.isArray(source.material)
+      ? source.material.map(material) : material(source.material));
+    mesh.matrixAutoUpdate = false;
+    mesh.matrix.copy(matrix);
+    group.add(mesh);
+  };
+  for (const model of placements) {
+    if (!model.fragments) {
+      for (const source of meshes) add(source, placement(model.transform).multiply(source.matrixWorld));
+      continue;
+    }
+    // The standalone export omits skipped draw calls. Refuse ambiguous
+    // mappings rather than put unrelated geometry at a fragment's transform.
+    if (primitives.size !== model.drawCallCount) continue;
+    for (const fragment of model.fragments) {
+      const source = primitives.get(fragment.drawCall);
+      if (!source) continue;
+      add(source, placement(fragment.transform).multiply(source.matrixWorld), fragment.tint);
+    }
+  }
+  group.updateMatrixWorld(true);
+  return { group, bounds };
+}
+
+export class DeadlockWorldScene {
+  readonly root = new THREE.Group();
+  private entries: Entry[] = [];
+  private path = "";
+  private generation = 0;
+  private busy = false;
+  private indexReady = false;
+  private failure = "";
+  private camera = new THREE.Vector3();
+
+  constructor(private readonly changed: () => void) {}
+
+  get status(): string {
+    if (this.failure) return this.failure;
+    if (!this.indexReady) return "Reading local Midtown world index";
+    const loaded = this.entries.filter((entry) => entry.group && entry.group.children.length).length;
+    const failed = this.entries.filter((entry) => entry.failed).length;
+    const progress = loaded ? `Local Midtown geometry · ${loaded} resources loaded` : "Preparing local Midtown geometry";
+    return progress + (this.busy ? " · streaming" : "") + (failed ? ` · ${failed} resources unavailable` : "");
+  }
+
+  get hasGeometry(): boolean { return this.root.children.length > 0; }
+
+  update(path: string, position: THREE.Vector3): void {
+    this.camera.copy(position);
+    if (path !== this.path) {
+      this.reset();
+      this.path = path;
+      const generation = this.generation;
+      void invoke<string>("prepare_deadlock_world_index", { replayPath: path }).then((source) => {
+        if (generation !== this.generation) return;
+        const grouped = new Map<string, WorldModel[]>();
+        for (const model of parseDeadlockWorldIndex(source)) {
+          const list = grouped.get(model.resource) ?? [];
+          list.push(model);
+          grouped.set(model.resource, list);
+        }
+        this.entries = Array.from(grouped, ([resource, placements]) => ({
+          resource, placements, bounds: null, group: null, loadedAt: null, failed: false,
+          hints: placements.flatMap((model) => {
+            const transforms = model.fragments?.map((fragment) => fragment.transform) ?? [model.transform];
+            const points = transforms.filter((t): t is SourceTransform => t !== null)
+              .map((t) => new THREE.Vector3(t[3], t[7], t[11]));
+            if (model.origin.length === 3) points.push(new THREE.Vector3(...model.origin as [number, number, number]));
+            return points;
+          }),
+        }));
+        this.indexReady = true;
+        this.changed();
+      }).catch((error: unknown) => {
+        if (generation !== this.generation) return;
+        this.failure = `Midtown geometry unavailable: ${String(error)}`;
+        this.changed();
+      });
+      return;
+    }
+    if (!this.indexReady || this.failure) return;
+    for (const entry of this.entries) {
+      if (entry.group && entry.loadedAt && entry.loadedAt.distanceTo(this.camera) > CELL_MARGIN) {
+        this.release(entry);
+      }
+    }
+    if (this.busy) return;
+    let next: Entry | undefined;
+    let best = Infinity;
+    for (const entry of this.entries) {
+      if (entry.group || entry.failed) continue;
+      const knownDistance = entry.bounds?.distanceToPoint(this.camera);
+      if (knownDistance !== undefined && knownDistance > LOAD_DISTANCE) continue;
+      let distance = knownDistance ?? LOAD_DISTANCE * 4;
+      if (knownDistance === undefined) {
+        for (const hint of entry.hints) distance = Math.min(distance, hint.distanceTo(this.camera));
+      }
+      if (distance < best) { best = distance; next = entry; }
+    }
+    if (!next) return;
+    const selected = next;
+    this.busy = true;
+    const generation = this.generation;
+    void invoke<string>("prepare_deadlock_world_model", { replayPath: path, resource: selected.resource })
+      .then(loadLocalGlb).then((asset) => {
+        if (generation !== this.generation) { disposeTree(asset.scene); return; }
+        tightenBounds(asset);
+        const { group, bounds } = makeGroup(asset, selected.placements, this.camera);
+        releaseSource(asset, group);
+        selected.bounds = bounds;
+        if (!bounds.isEmpty() && bounds.distanceToPoint(this.camera) <= LOAD_DISTANCE + CELL_MARGIN) {
+          selected.group = group;
+          selected.loadedAt = this.camera.clone();
+          if (group.children.length) this.root.add(group);
+        } else {
+          if (bounds.isEmpty()) selected.failed = true;
+          disposeTree(group);
+        }
+      }).catch(() => { if (generation === this.generation) selected.failed = true; })
+      .finally(() => {
+        if (generation !== this.generation) return;
+        this.busy = false;
+        this.changed();
+      });
+  }
+
+  private release(entry: Entry): void {
+    if (entry.group) this.root.remove(entry.group);
+    if (entry.group) disposeTree(entry.group);
+    entry.group = null;
+    entry.loadedAt = null;
+  }
+
+  reset(): void {
+    this.generation++;
+    this.entries.forEach((entry) => this.release(entry));
+    this.entries = [];
+    this.path = "";
+    this.busy = false;
+    this.indexReady = false;
+    this.failure = "";
+  }
+}

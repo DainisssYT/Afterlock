@@ -2448,6 +2448,7 @@ function renderPlayerPerspective(timeSeconds: number): void {
         height: rect.height,
         radius: deadlockMapRadius,
         replayPath: currentReplayPath,
+        mapName: currentReplayMapName,
         mapTexture: getPerspectiveTexture(),
         camera: {
           x: camera.x,
@@ -2485,7 +2486,7 @@ function renderPlayerPerspective(timeSeconds: number): void {
   setTextIfChanged(playerFollowStatus, status);
   playerFollowSceneMessage.hidden = false;
   setTextIfChanged(playerFollowSceneMessage, is3dRendered
-    ? "3D Deadlock hero models and replay actors · Static buildings use the top-down game map texture because the replay contains no baked world geometry."
+    ? "3D Deadlock models and replay actors · Midtown geometry streams from the local game installation when available."
     : (hasRecordedCamera
       ? "Recorded camera orientation"
       : "Camera angle missing; orientation estimated from movement") +

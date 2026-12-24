@@ -878,6 +878,80 @@ async fn prepare_deadlock_hero_model(
     .map_err(|error| format!("Deadlock model export worker failed: {error}"))?
 }
 
+fn world_cache(app: &tauri::AppHandle, replay_path: &str) -> Result<(PathBuf, PathBuf), String> {
+    use std::hash::{Hash, Hasher};
+    let game_root = find_deadlock_citadel(replay_path)?;
+    let map = game_root.join("maps/dl_midtown.vpk");
+    let pak = game_root.join("pak01_dir.vpk");
+    let mut revision = std::collections::hash_map::DefaultHasher::new();
+    for file in [&map, &pak] {
+        let metadata = std::fs::metadata(file)
+            .map_err(|error| format!("Could not read the local Midtown archives: {error}"))?;
+        metadata.len().hash(&mut revision);
+        metadata.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|time| time.as_nanos()).hash(&mut revision);
+    }
+    let cache = app.path().app_cache_dir()
+        .map_err(|error| format!("Could not locate Afterlock's world cache: {error}"))?
+        .join("Afterlock");
+    let world = cache.join(format!("DeadlockWorld/midtown-{:016x}", revision.finish()));
+    Ok((game_root, world))
+}
+
+#[tauri::command]
+async fn prepare_deadlock_world_index(app: tauri::AppHandle, replay_path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lock = LOCAL_MODEL_EXPORT_LOCK.get_or_init(|| Mutex::new(())).lock()
+            .map_err(|error| format!("Could not lock the local world cache: {error}"))?;
+        let (game, world) = world_cache(&app, &replay_path)?;
+        let index = world.join("index/maps/dl_midtown/worldnodes/n0.vwnod");
+        if !index.is_file() {
+            let cache = app.path().app_cache_dir().map_err(|error| error.to_string())?.join("Afterlock");
+            let cli = source2viewer_cli(&cache)?;
+            let output = world.join("index");
+            std::fs::create_dir_all(&output).map_err(|error| error.to_string())?;
+            let result = Command::new(cli).arg("-i").arg(game.join("maps/dl_midtown.vpk"))
+                .arg("-o").arg(&output).args(["--vpk_filepath", "maps/dl_midtown/worldnodes/n0.vwnod_c", "--decompile"])
+                .output().map_err(|error| format!("Could not start the world exporter: {error}"))?;
+            if !result.status.success() || !index.is_file() {
+                return Err("Source 2 Viewer could not read the local Midtown world index.".into());
+            }
+        }
+        std::fs::read_to_string(index).map_err(|error| format!("Could not read the Midtown world index: {error}"))
+    }).await.map_err(|error| format!("World index worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn prepare_deadlock_world_model(app: tauri::AppHandle, replay_path: String, resource: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let valid_prefix = resource.starts_with("models/") || resource.starts_with("maps/dl_midtown/worldnodes/");
+        if !valid_prefix || !resource.ends_with(".vmdl") || resource.contains("..") ||
+            !resource.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'/' | b'_' | b'-' | b'.')) {
+            return Err("Invalid Midtown model resource.".into());
+        }
+        let _lock = LOCAL_MODEL_EXPORT_LOCK.get_or_init(|| Mutex::new(())).lock()
+            .map_err(|error| format!("Could not lock the local world cache: {error}"))?;
+        let (game, world) = world_cache(&app, &replay_path)?;
+        let output = world.join("models");
+        let model = output.join(&resource).with_extension("glb");
+        if !model.is_file() {
+            let cache = app.path().app_cache_dir().map_err(|error| error.to_string())?.join("Afterlock");
+            let cli = source2viewer_cli(&cache)?;
+            std::fs::create_dir_all(&output).map_err(|error| error.to_string())?;
+            let archive = if resource.starts_with("maps/") { game.join("maps/dl_midtown.vpk") } else { game.join("pak01_dir.vpk") };
+            let compiled = format!("{resource}_c");
+            let result = Command::new(cli).arg("-i").arg(archive).arg("-o").arg(output)
+                .arg("--vpk_filepath").arg(compiled)
+                .args(["--gltf_export_format", "glb", "--gltf_export_materials", "--gltf_textures_adapt"])
+                .output().map_err(|error| format!("Could not start the world exporter: {error}"))?;
+            if !result.status.success() || !model.is_file() {
+                return Err(format!("Could not export Midtown resource {resource}."));
+            }
+        }
+        model.to_str().map(str::to_string).ok_or_else(|| "Invalid world cache path.".into())
+    }).await.map_err(|error| format!("World model worker failed: {error}"))?
+}
+
 fn is_relevant_class(class_name: &str) -> bool {
     let name = class_name.to_ascii_lowercase();
     [
@@ -2052,7 +2126,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             inspect_replay,
             open_external_url,
-            prepare_deadlock_hero_model
+            prepare_deadlock_hero_model,
+            prepare_deadlock_world_index,
+            prepare_deadlock_world_model
         ])
         .run(tauri::generate_context!())
         .expect("error while running Afterlock");

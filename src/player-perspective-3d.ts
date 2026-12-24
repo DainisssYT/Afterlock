@@ -1,7 +1,7 @@
 import * as THREE from "three";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { clone } from "three/addons/utils/SkeletonUtils.js";
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
+import { DeadlockWorldScene, gltfToSourceMatrix, loadLocalGlb } from "./deadlock-world-scene.js";
 
 export interface Perspective3DPlayer {
   slot: number;
@@ -40,7 +40,6 @@ interface CharacterActor {
   lastUpdate: number;
 }
 
-const SOURCE_UNITS_PER_MODEL_METER = 48;
 const MAP_TEXTURE_Z = 0;
 
 function yawDegrees(value: number | null): number {
@@ -52,7 +51,7 @@ export class PlayerPerspective3D {
   private readonly camera = new THREE.PerspectiveCamera(74, 1, 1, 48_000);
   private readonly renderer: THREE.WebGLRenderer;
   private readonly onModelReady: () => void;
-  private readonly loader = new GLTFLoader();
+  private readonly world: DeadlockWorldScene;
   private readonly playerLayer = new THREE.Group();
   private readonly markerLayer = new THREE.Group();
   private readonly markerGeometry = new THREE.BoxGeometry(1, 1, 1);
@@ -65,9 +64,11 @@ export class PlayerPerspective3D {
   private mapPlane: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> | null = null;
   private mapRadius = 0;
   private loadFailure = "";
+  private worldEnabled = false;
 
   constructor(canvas: HTMLCanvasElement, onModelReady: () => void) {
     this.onModelReady = onModelReady;
+    this.world = new DeadlockWorldScene(onModelReady);
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
     this.renderer.setPixelRatio(1);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -77,11 +78,12 @@ export class PlayerPerspective3D {
     const keyLight = new THREE.DirectionalLight(0xffffff, 2.5);
     keyLight.position.set(-500, -1200, 2600);
     this.scene.add(keyLight);
-    this.scene.add(this.playerLayer, this.markerLayer);
+    this.scene.add(this.world.root, this.playerLayer, this.markerLayer);
   }
 
   get status(): string {
     if (this.loadFailure) return this.loadFailure;
+    if (this.worldEnabled) return this.world.status;
     if (this.readyHeroModels.size > 0) return "Deadlock hero models loaded from this PC";
     if (this.modelPromises.size > 0) return "Downloading converter and preparing Deadlock hero models";
     return "3D camera ready · waiting for visible players";
@@ -93,7 +95,7 @@ export class PlayerPerspective3D {
     const pending = invoke<string>("prepare_deadlock_hero_model", {
       heroId,
       replayPath: this.replayPath,
-    }).then((path) => this.loader.loadAsync(convertFileSrc(path))).then((gltf) => ({
+    }).then(loadLocalGlb).then((gltf) => ({
       scene: gltf.scene,
       animations: gltf.animations,
     })).then((asset) => {
@@ -121,10 +123,10 @@ export class PlayerPerspective3D {
     void this.getModel(heroId).then((asset) => {
       if (this.characterActors.has(player.slot)) return;
       const root = new THREE.Group();
-      const model = clone(asset.scene) as THREE.Group;
-      model.scale.setScalar(SOURCE_UNITS_PER_MODEL_METER);
-      // VRF exports glTF with Y up; rotate it into Hammer's Z-up world.
-      model.rotation.set(Math.PI / 2, 0, Math.PI / 2);
+      const model = new THREE.Group();
+      model.matrixAutoUpdate = false;
+      model.matrix.copy(gltfToSourceMatrix());
+      model.add(clone(asset.scene));
       root.add(model);
       const mixer = new THREE.AnimationMixer(root);
       const idleClip = asset.animations.find((clip) => /stand_idle|idle/i.test(clip.name));
@@ -177,6 +179,7 @@ export class PlayerPerspective3D {
     height: number;
     radius: number;
     replayPath: string;
+    mapName: string;
     mapTexture: HTMLCanvasElement | null;
     camera: { x: number; y: number; z: number; yaw: number; pitch: number };
     localSlot: number;
@@ -200,7 +203,16 @@ export class PlayerPerspective3D {
       options.camera.z - Math.sin(pitch) * 100,
     );
 
+    this.worldEnabled = /midtown/i.test(options.mapName) && !!options.replayPath;
+    if (this.worldEnabled) {
+      this.world.update(options.replayPath, this.camera.position);
+    } else {
+      this.world.reset();
+    }
+
     if (options.mapTexture) this.setMapTexture(options.mapTexture, options.radius, options.floorZ);
+    // Keep a low fallback surface visible while the local city streams in.
+    if (this.mapPlane) this.mapPlane.position.z = options.floorZ - (this.world.hasGeometry ? 2048 : 0);
     if (options.localHeroId !== null) void this.getModel(options.localHeroId).catch(() => undefined);
     while (this.markerMeshes.length < options.markers.length) {
       const mesh = new THREE.Mesh(this.markerGeometry, new THREE.MeshStandardMaterial({ roughness: 0.86 }));
@@ -263,6 +275,7 @@ export class PlayerPerspective3D {
   }
 
   dispose(): void {
+    this.world.reset();
     this.renderer.dispose();
     this.mapTexture?.dispose();
     this.mapPlane?.geometry.dispose();
