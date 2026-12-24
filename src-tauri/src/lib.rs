@@ -1,6 +1,7 @@
 use boon::{FieldValue, Parser};
 use boon_proto::proto::{
-    CCitadelUserMessageImportantAbilityUsed, CCitadelUserMsgAbilityNotify,
+    CCitadelUserMessageImportantAbilityUsed, CCitadelUserMsgAbilitiesChanged,
+    CCitadelUserMsgAbilityNotify,
     CMsgBulletImpact, CMsgFireBullets, CMsgVector,
 };
 use prost::Message;
@@ -290,6 +291,16 @@ struct AbilityMapEvent {
     status_impact: Option<u32>,
 }
 
+#[derive(Debug, Serialize, Clone)]
+struct ItemPurchaseEvent {
+    tick: i32,
+    time_seconds: f64,
+    player_slot: u8,
+    ability_id: u32,
+    item_name: String,
+    change: String,
+}
+
 fn finite_vector(vector: Option<&CMsgVector>) -> Option<[f32; 3]> {
     let vector = vector?;
     let position = [vector.x?, vector.y?, vector.z?];
@@ -361,6 +372,7 @@ struct ReplayPreflightReport {
     player_deaths: Vec<PlayerDeathMapEvent>,
     projectile_events: Vec<ProjectileMapEvent>,
     ability_events: Vec<AbilityMapEvent>,
+    item_purchase_events: Vec<ItemPurchaseEvent>,
     map_object_sample_interval_ticks: i32,
     parse_duration_ms: u64,
     notes: String,
@@ -939,16 +951,10 @@ fn inspect_replay_file(
         .verify()
         .map_err(|error| format!("This does not look like a valid Deadlock demo: {error}"))?;
 
-    let map_name = {
-        let header = parser.file_header()
-            .map_err(|error| format!("Could not read replay metadata: {error}"))?;
-        format_optional_metadata(header.map_name)
-    };
-    let build_number = {
-        let header = parser.file_header()
-            .map_err(|error| format!("Could not read replay metadata: {error}"))?;
-        format_optional_metadata(header.build_num)
-    };
+    let replay_header = parser.file_header()
+        .map_err(|error| format!("Could not read replay metadata: {error}"))?;
+    let map_name = format_optional_metadata(replay_header.map_name);
+    let build_number = format_optional_metadata(replay_header.build_num);
     let info = parser.file_info()
         .map_err(|error| format!("Could not read replay information: {error}"))?;
     let duration_seconds = format!("{:?}", info.playback_time);
@@ -970,6 +976,7 @@ fn inspect_replay_file(
     let mut player_deaths = Vec::<PlayerDeathMapEvent>::new();
     let mut projectile_events = Vec::<ProjectileMapEvent>::new();
     let mut ability_events = Vec::<AbilityMapEvent>::new();
+    let mut raw_item_purchase_events = Vec::<(i32, f64, u8, u32, String)>::new();
     for event in &events {
         *event_counts.entry(event.name.to_string()).or_default() += 1;
         if !event.keys.is_empty() {
@@ -998,6 +1005,25 @@ fn inspect_replay_file(
 
         let event_time = f64::from(event.tick) * tick_interval_seconds;
         match event.msg_type {
+            309 => {
+                if let Ok(message) = CCitadelUserMsgAbilitiesChanged::decode(event.payload.as_slice()) {
+                    if let (Some(player_slot), Some(ability_id)) = (
+                        message.purchaser_player_slot.filter(|slot| (0..12).contains(slot)),
+                        message.ability_id.filter(|id| *id != 0),
+                    ) {
+                        raw_item_purchase_events.push((
+                            event.tick,
+                            event_time,
+                            player_slot as u8,
+                            ability_id,
+                            boon::demo::ability_change_name(
+                                message.change,
+                                replay_header.game_directory.as_deref(),
+                            ).to_string(),
+                        ));
+                    }
+                }
+            }
             // Game-event protobufs: recorded firing ray and actual bullet impact trace.
             450 => {
                 if let Ok(message) = CMsgFireBullets::decode(event.payload.as_slice()) {
@@ -1154,6 +1180,8 @@ fn inspect_replay_file(
     let initial_context = parser.parse_init()
         .map_err(|error| format!("Could not initialise replay state: {error}"))?;
     let stat_catalog_dir = boon::data::catalog_dir(None).ok();
+    let catalog_names = stat_catalog_dir.as_deref()
+        .and_then(|directory| boon::CatalogNames::from_directory(directory).ok());
     let stat_catalog = stat_catalog_dir.as_deref()
         .and_then(|directory| boon::hero_stats::StatCatalog::from_directory(directory).ok());
     let mut modifier_state = stat_catalog.as_ref()
@@ -1706,6 +1734,21 @@ fn inspect_replay_file(
     let parse_duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
     let projectile_event_count = projectile_events.len();
     let ability_event_count = ability_events.len();
+    let item_purchase_events = raw_item_purchase_events
+        .into_iter()
+        .map(|(tick, time_seconds, player_slot, ability_id, change)| {
+            let internal_name = catalog_names.as_ref()
+                .map(|names| names.ability_name(ability_id))
+                .filter(|name| *name != "ABILITY_NOT_FOUND");
+            let item_name = internal_name
+                .and_then(|name| catalog_names.as_ref()
+                    .and_then(|names| names.ability_display_name(name))
+                    .or(Some(name)))
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("Item #{ability_id}"));
+            ItemPurchaseEvent { tick, time_seconds, player_slot, ability_id, item_name, change }
+        })
+        .collect();
 
     Ok(ReplayPreflightReport {
         file_name,
@@ -1732,6 +1775,7 @@ fn inspect_replay_file(
         player_deaths,
         projectile_events,
         ability_events,
+        item_purchase_events,
         map_object_sample_interval_ticks: map_object_sample_interval,
         parse_duration_ms,
         notes: format!(

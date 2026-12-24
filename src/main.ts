@@ -163,6 +163,15 @@ interface AbilityMapEvent {
   status_impact: number | null;
 }
 
+interface ItemPurchaseEvent {
+  tick: number;
+  time_seconds: number;
+  player_slot: number;
+  ability_id: number;
+  item_name: string;
+  change: string;
+}
+
 interface StaticMapEntity {
   position: [number, number, number];
   kind?: string | null;
@@ -234,6 +243,7 @@ interface ReplayPreflightReport {
   player_deaths: PlayerDeathMapEvent[];
   projectile_events: ProjectileMapEvent[];
   ability_events: AbilityMapEvent[];
+  item_purchase_events: ItemPurchaseEvent[];
   map_object_sample_interval_ticks: number;
   tick_interval_seconds: number;
   field_sample_interval: number;
@@ -294,6 +304,9 @@ const toast = byId<HTMLDivElement>("toast");
 const helpDialog = byId<HTMLDialogElement>("help-dialog");
 const playerSnapshotRows = byId<HTMLTableSectionElement>("player-snapshot-rows");
 const playerSnapshotSlider = byId<HTMLInputElement>("player-snapshot-slider");
+const itemPurchaseRows = byId<HTMLTableSectionElement>("item-purchase-rows");
+const itemPurchaseCount = byId<HTMLSpanElement>("item-purchase-count");
+const itemPurchasePlayerFilter = byId<HTMLSelectElement>("item-purchase-player-filter");
 const playerMapArt = byId<HTMLDivElement>("player-map-art");
 const playerMapBaseImage = byId<HTMLImageElement>("player-map-base");
 const playerMapTunnelsImage = byId<HTMLImageElement>("player-map-tunnels");
@@ -412,6 +425,8 @@ let currentDestroyedMapProps: DestroyedMapProp[] = [];
 let currentDeathEvents: PlayerDeathMapEvent[] = [];
 let currentProjectileEvents: ProjectileMapEvent[] = [];
 let currentAbilityEvents: AbilityMapEvent[] = [];
+let currentItemPurchaseEvents: ItemPurchaseEvent[] = [];
+let itemPurchasePlayerSlotFilter: number | null = null;
 let selectedPlayerSlot: number | null = null;
 let currentMapPlayerHitTargets: PlayerMapHitTarget[] = [];
 let playerFollowPanelDragPointer: number | null = null;
@@ -2989,6 +3004,7 @@ function renderPlayerSnapshot(index: number, keepPlaybackClock = false, renderMa
     cell.textContent = "No player controller / pawn samples were found in this replay.";
     row.append(cell);
     playerSnapshotRows.append(row);
+    renderItemPurchaseTimeline(playbackElapsedSeconds);
     if (renderMap) renderPlayerMap(0, 0);
     updateReplayTimeline(0);
     updatePlaybackButton();
@@ -3029,9 +3045,41 @@ function renderPlayerSnapshot(index: number, keepPlaybackClock = false, renderMa
     playerSnapshotRows.deleteRow(-1);
   }
 
+  renderItemPurchaseTimeline(playbackElapsedSeconds);
   if (renderMap) renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
   updateReplayTimeline(keepPlaybackClock ? playbackElapsedSeconds : snapshot.time_seconds);
   updatePlaybackButton();
+}
+
+function renderItemPurchaseTimeline(timeSeconds: number): void {
+  const visibleEvents = currentItemPurchaseEvents.filter((event) =>
+    event.time_seconds <= timeSeconds + 0.001 &&
+    (itemPurchasePlayerSlotFilter === null || event.player_slot === itemPurchasePlayerSlotFilter),
+  ).sort((a, b) => b.time_seconds - a.time_seconds);
+  itemPurchaseCount.textContent = visibleEvents.length.toLocaleString();
+  itemPurchaseRows.replaceChildren();
+  if (visibleEvents.length === 0) {
+    const row = itemPurchaseRows.insertRow();
+    const cell = row.insertCell();
+    cell.colSpan = 4;
+    cell.className = "empty-cell";
+    cell.textContent = timeSeconds <= 0
+      ? "No shop changes recorded yet."
+      : "No matching shop changes at this match time.";
+    return;
+  }
+
+  for (const event of visibleEvents) {
+    const row = itemPurchaseRows.insertRow();
+    const timeCell = row.insertCell();
+    timeCell.textContent = formatReplayClock(event.time_seconds);
+    const playerCell = row.insertCell();
+    playerCell.textContent = "Player " + (event.player_slot + 1);
+    const itemCell = row.insertCell();
+    itemCell.textContent = event.item_name || "Item #" + event.ability_id;
+    const changeCell = row.insertCell();
+    changeCell.textContent = event.change.replaceAll("_", " ");
+  }
 }
 
 function renderReport(report: ReplayPreflightReport): void {
@@ -3107,6 +3155,11 @@ function renderReport(report: ReplayPreflightReport): void {
   currentAbilityEvents = (report.ability_events ?? [])
     .filter((event) => Number.isFinite(event.time_seconds) &&
       (event.event_kind === "used" || event.event_kind === "notify"))
+    .sort((a, b) => a.time_seconds - b.time_seconds);
+  currentItemPurchaseEvents = (report.item_purchase_events ?? [])
+    .filter((event) => Number.isFinite(event.time_seconds) && event.time_seconds >= 0 &&
+      Number.isInteger(event.player_slot) && event.player_slot >= 0 && event.player_slot < 12 &&
+      Number.isInteger(event.ability_id) && event.ability_id > 0)
     .sort((a, b) => a.time_seconds - b.time_seconds);
   campTimerDataAvailable = report.camp_timer_data_available === true;
   replayElevationBaselineZ = estimateElevationBaseline(currentPlayerSnapshots);
@@ -3197,6 +3250,10 @@ async function inspectReplay(path: string): Promise<void> {
   currentDeathEvents = [];
   currentProjectileEvents = [];
   currentAbilityEvents = [];
+  currentItemPurchaseEvents = [];
+  itemPurchasePlayerSlotFilter = null;
+  itemPurchasePlayerFilter.value = "all";
+  renderItemPurchaseTimeline(0);
   campTimerDataAvailable = false;
   replayElevationBaselineZ = null;
   currentReplayBuildNumber = "";
@@ -3342,6 +3399,12 @@ playerFollowHeader.addEventListener("lostpointercapture", () => {
 playerSnapshotSlider.addEventListener("input", () => {
   stopPlayback();
   renderPlayerSnapshot(Number(playerSnapshotSlider.value));
+});
+
+itemPurchasePlayerFilter.addEventListener("change", () => {
+  const selectedValue = itemPurchasePlayerFilter.value;
+  itemPurchasePlayerSlotFilter = selectedValue === "all" ? null : Number(selectedValue);
+  renderItemPurchaseTimeline(playbackElapsedSeconds);
 });
 
 playerTrailLifetimeSlider.value = String(playerTrailPercent);

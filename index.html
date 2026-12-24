@@ -236,6 +236,30 @@
                 </table>
               </div>
             </section>
+            <section class="item-purchase-inspector" aria-label="Player shop purchase history">
+              <div class="card-heading item-purchase-heading">
+                <div><h3>Player shop activity</h3><p>Recorded purchases, upgrades, sales and ability changes up to the current replay time.</p></div>
+                <div class="item-purchase-tools">
+                  <label for="item-purchase-player-filter">Player</label>
+                  <select id="item-purchase-player-filter" aria-label="Filter shop activity by player">
+                    <option value="all">All players</option>
+                    <option value="0">Player 1</option><option value="1">Player 2</option>
+                    <option value="2">Player 3</option><option value="3">Player 4</option>
+                    <option value="4">Player 5</option><option value="5">Player 6</option>
+                    <option value="6">Player 7</option><option value="7">Player 8</option>
+                    <option value="8">Player 9</option><option value="9">Player 10</option>
+                    <option value="10">Player 11</option><option value="11">Player 12</option>
+                  </select>
+                  <span class="count-pill" id="item-purchase-count">0</span>
+                </div>
+              </div>
+              <div class="table-wrap item-purchase-table-wrap">
+                <table>
+                  <thead><tr><th>Match time</th><th>Player</th><th>Item or ability</th><th>Change</th></tr></thead>
+                  <tbody id="item-purchase-rows"><tr><td colspan="4" class="empty-cell">Load a replay to inspect shop activity.</td></tr></tbody>
+                </table>
+              </div>
+            </section>
             <p class="report-note" id="report-note"></p>
           </section>
         </section>
