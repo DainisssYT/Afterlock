@@ -1,4 +1,5 @@
 import "./style.css";
+import { PlayerTrails } from "./player-trails.js";
 
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
@@ -488,13 +489,9 @@ let lastRenderedSnapshotIndex = -1;
 let playbackElapsedSeconds = 0;
 let playbackSpeed = 1;
 let replayTickIntervalSeconds = 1 / 64;
-let playerTrailCanvas: HTMLCanvasElement | null = null;
-let playerTrailContext: CanvasRenderingContext2D | null = null;
-let playerTrailCacheIndex = -1;
-let playerTrailCacheKey = "";
-let playerTrailCacheStartIndex = -1;
+const playerTrails = new PlayerTrails();
 let playerTrailFrame: number | undefined;
-let playerTrailLastPoints = new Map<number, { x: number; y: number; time: number }>();
+let lastPerspectiveRenderMs: number | undefined;
 const PLAYER_TRAIL_PREFERENCE_KEY = "afterlock.playerTrailPercent";
 let playerTrailPercent = (() => {
   try {
@@ -523,6 +520,13 @@ let staticMapLayer: {
   objectives: typeof currentStaticObjectiveMarkers;
   count: number;
   sinners: StaticMapMarker[];
+} | null = null;
+let animatedMapLayer: {
+  canvas: HTMLCanvasElement;
+  key: string;
+  sources: unknown[];
+  count: number;
+  lastSeen: number;
 } | null = null;
 let perspectiveTexture: { source: string; width: number; height: number; canvas: HTMLCanvasElement } | null = null;
 const numberFormats = new Map<number, Intl.NumberFormat>();
@@ -1558,6 +1562,40 @@ function drawMapObjects(
   return drawn;
 }
 
+// Draw the expensive map symbols at most 30 times per replay second while
+// playing. Player sprites remain on the main canvas at the display cadence.
+function drawCachedMapObjects(
+  context: CanvasRenderingContext2D,
+  project: (x: number, y: number) => { x: number; y: number } | null,
+  time: number,
+  viewport: { x: number; y: number; width: number; height: number },
+  width: number, height: number, ratio: number,
+): number {
+  const key = [width, height, ratio, viewport.x, viewport.y, viewport.width, viewport.height,
+    deadlockMapRadius, replayElevationBaselineZ, ...Object.values(mapLayerVisibility),
+    isPlaying ? Math.floor(time * 30) : time, isPlaying].join(":");
+  const sources = [currentMapObjectSnapshots, getVisibleStaticMapMarkers(time),
+    currentStaticObjectiveMarkers, currentDeathEvents, currentProjectileEvents, currentAbilityEvents,
+    currentPlayerSnapshots];
+  if (!animatedMapLayer || animatedMapLayer.key !== key ||
+      sources.some((source, i) => source !== animatedMapLayer?.sources[i])) {
+    const canvas = animatedMapLayer?.canvas ?? document.createElement("canvas");
+    const pixelWidth = Math.round(width * ratio), pixelHeight = Math.round(height * ratio);
+    if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+    if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+    const layer = canvas.getContext("2d");
+    if (!layer) return drawMapObjects(context, project, time, viewport, width, height, ratio);
+    layer.setTransform(1, 0, 0, 1, 0, 0);
+    layer.clearRect(0, 0, pixelWidth, pixelHeight);
+    layer.setTransform(ratio, 0, 0, ratio, 0, 0);
+    const count = drawMapObjects(layer, project, time, viewport, width, height, ratio);
+    animatedMapLayer = { canvas, key, sources, count, lastSeen: lastSeenMapObjectMarkers };
+  }
+  context.drawImage(animatedMapLayer.canvas, 0, 0, width, height);
+  lastSeenMapObjectMarkers = animatedMapLayer.lastSeen;
+  return animatedMapLayer.count;
+}
+
 function describeLoadedMapAssets(versionLabel: string): string {
   const objectiveStatus = currentStaticObjectiveMarkers.length.toLocaleString() + " static objective locations";
   const staticInteractableCount = currentStaticMapMarkers.filter((marker) =>
@@ -1751,17 +1789,9 @@ async function loadDeadlockMapAssets(): Promise<void> {
 }
 
 function invalidatePlayerTrailCache(): void {
-  if (playerTrailFrame !== undefined) {
-    window.cancelAnimationFrame(playerTrailFrame);
-    playerTrailFrame = undefined;
-  }
-  playerTrailCacheIndex = -1;
-  playerTrailCacheKey = "";
-  playerTrailCacheStartIndex = -1;
-  playerTrailLastPoints.clear();
-  if (playerTrailContext && playerTrailCanvas) {
-    playerTrailContext.clearRect(0, 0, playerTrailCanvas.width, playerTrailCanvas.height);
-  }
+  if (playerTrailFrame !== undefined) window.cancelAnimationFrame(playerTrailFrame);
+  playerTrailFrame = undefined;
+  playerTrails.reset();
 }
 
 function resetReplayRenderCaches(): void {
@@ -1769,156 +1799,11 @@ function resetReplayRenderCaches(): void {
   mapObjectsCache = null;
   staticMarkerVisibilityCache = null;
   staticMapLayer = null;
+  animatedMapLayer = null;
   clearReplayInterpolationCache();
-  playerTrailCanvas = null;
-  playerTrailContext = null;
   invalidatePlayerTrailCache();
   lastRenderedSnapshotIndex = -1;
 }
-
-function updatePlayerTrailCache(
-  index: number,
-  timeSeconds: number,
-  canvasWidth: number,
-  canvasHeight: number,
-  pixelRatio: number,
-  viewport: { x: number; y: number; width: number; height: number },
-): HTMLCanvasElement | null {
-  if (!playerTrailCanvas) {
-    playerTrailCanvas = document.createElement("canvas");
-    playerTrailContext = playerTrailCanvas.getContext("2d");
-  }
-  const trailContext = playerTrailContext;
-  if (!trailContext || !playerTrailCanvas) return null;
-
-  const pixelWidth = Math.round(canvasWidth * pixelRatio);
-  const pixelHeight = Math.round(canvasHeight * pixelRatio);
-  const cacheKey = [
-    pixelWidth, pixelHeight, pixelRatio,
-    viewport.x, viewport.y, viewport.width, viewport.height,
-    playerTrailPercent,
-  ].join(":");
-  const duration = currentPlayerSnapshots[currentPlayerSnapshots.length - 1]?.time_seconds ?? 0;
-  const trailStartTime = Math.max(0, timeSeconds - duration * playerTrailPercent / 100);
-  const firstVisibleIndex = playerTrailPercent >= 100
-    ? 0
-    : Math.max(0, findSnapshotIndexAtOrBefore(currentPlayerSnapshots, trailStartTime));
-  const shouldReset = cacheKey !== playerTrailCacheKey || index < playerTrailCacheIndex ||
-    firstVisibleIndex !== playerTrailCacheStartIndex;
-  if (shouldReset) {
-    playerTrailCanvas.width = pixelWidth;
-    playerTrailCanvas.height = pixelHeight;
-    playerTrailCacheKey = cacheKey;
-    playerTrailCacheIndex = firstVisibleIndex;
-    playerTrailCacheStartIndex = firstVisibleIndex;
-    playerTrailLastPoints.clear();
-    const seed = currentPlayerSnapshots[firstVisibleIndex];
-    if (seed) {
-      for (const player of seed.players) {
-        if (!hasWorldPosition(player)) continue;
-        const point = projectWorldPosition(
-          player.x as number,
-          player.y as number,
-          deadlockMapRadius,
-          viewport,
-        );
-        if (point) playerTrailLastPoints.set(player.slot, {
-          x: point.x,
-          y: point.y,
-          time: seed.time_seconds,
-        });
-      }
-    }
-  }
-
-  if (index < 0 || playerTrailPercent === 0) {
-    trailContext.clearRect(0, 0, pixelWidth, pixelHeight);
-    return playerTrailCanvas;
-  }
-
-  if (index <= playerTrailCacheIndex) return playerTrailCanvas;
-
-  trailContext.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-  trailContext.save();
-  trailContext.beginPath();
-  trailContext.rect(viewport.x, viewport.y, viewport.width, viewport.height);
-  trailContext.clip();
-
-  const deadline = performance.now() + 4;
-  let processedIndex = playerTrailCacheIndex;
-  for (let snapshotIndex = Math.max(playerTrailCacheStartIndex + 1, 1);
-    snapshotIndex <= index && snapshotIndex < currentPlayerSnapshots.length;
-    snapshotIndex += 1) {
-    const sample = currentPlayerSnapshots[snapshotIndex];
-    const seenSlots = new Set<number>();
-
-    for (const player of sample.players) {
-      seenSlots.add(player.slot);
-      if (!hasWorldPosition(player)) {
-        playerTrailLastPoints.delete(player.slot);
-        continue;
-      }
-
-      const point = projectWorldPosition(
-        player.x as number,
-        player.y as number,
-        deadlockMapRadius,
-        viewport,
-      );
-      if (!point) {
-        playerTrailLastPoints.delete(player.slot);
-        continue;
-      }
-
-      const previous = playerTrailLastPoints.get(player.slot);
-      if (previous && sample.time_seconds - previous.time <= 3.5 && sample.time_seconds >= trailStartTime) {
-        const startPoint = previous.time < trailStartTime && sample.time_seconds > previous.time
-          ? {
-              x: previous.x + (point.x - previous.x) *
-                Math.max(0, Math.min(1, (trailStartTime - previous.time) / (sample.time_seconds - previous.time))),
-              y: previous.y + (point.y - previous.y) *
-                Math.max(0, Math.min(1, (trailStartTime - previous.time) / (sample.time_seconds - previous.time))),
-            }
-          : previous;
-        trailContext.beginPath();
-        trailContext.strokeStyle = PLAYER_COLOURS[player.slot % PLAYER_COLOURS.length];
-        trailContext.globalAlpha = 0.38;
-        trailContext.lineWidth = 2.2;
-        trailContext.lineCap = "round";
-        trailContext.lineJoin = "round";
-        trailContext.moveTo(startPoint.x, startPoint.y);
-        trailContext.lineTo(point.x, point.y);
-        trailContext.stroke();
-      }
-      playerTrailLastPoints.set(player.slot, {
-        x: point.x,
-        y: point.y,
-        time: sample.time_seconds,
-      });
-    }
-
-    for (const slot of playerTrailLastPoints.keys()) {
-      if (!seenSlots.has(slot)) playerTrailLastPoints.delete(slot);
-    }
-    processedIndex = snapshotIndex;
-    // A long backward seek must leave time for input and the next paint.
-    if ((snapshotIndex & 15) === 15 && performance.now() >= deadline) break;
-  }
-
-  trailContext.restore();
-  trailContext.globalAlpha = 1;
-  playerTrailCacheIndex = processedIndex;
-  if (processedIndex < index && playerTrailFrame === undefined) {
-    playerTrailFrame = window.requestAnimationFrame(() => {
-      playerTrailFrame = undefined;
-      if (!isPlaying && !playerMapCanvas.hidden) {
-        renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
-      }
-    });
-  }
-  return playerTrailCanvas;
-}
-
 
 function drawPerspectiveTextureTriangle(
   context: CanvasRenderingContext2D,
@@ -2221,13 +2106,6 @@ function renderPlayerPerspective(timeSeconds: number): void {
   context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
   context.clearRect(0, 0, rect.width, rect.height);
 
-  const background = context.createLinearGradient(0, 0, 0, rect.height);
-  background.addColorStop(0, "#111d2a");
-  background.addColorStop(0.52, "#1a2732");
-  background.addColorStop(1, "#090f16");
-  context.fillStyle = background;
-  context.fillRect(0, 0, rect.width, rect.height);
-
   const sample = interpolatePlayerPerspective(
     currentPlayerSnapshots,
     timeSeconds,
@@ -2265,8 +2143,6 @@ function renderPlayerPerspective(timeSeconds: number): void {
   };
   const viewport = { width: rect.width, height: rect.height };
   const projectPoint = createPerspectiveProjector(camera, viewport);
-
-  drawPerspectiveGround(context, camera, viewport, projectPoint);
 
   const actors: Array<{
     id: string;
@@ -2379,6 +2255,77 @@ function renderPlayerPerspective(timeSeconds: number): void {
     });
   }
 
+  let perspective3dStatus = "";
+  let is3dRendered = false;
+  if (playerPerspective3d) {
+    const previousPlayers = getPlayersAtTime(Math.max(0, timeSeconds - 0.12));
+    const players3d: Perspective3DPlayer[] = players.map((player) => {
+      const previous = previousPlayers.find((candidate) => candidate.slot === player.slot);
+      const elapsed = Math.min(0.12, Math.max(0.001, timeSeconds));
+      const speed = previous && hasWorldPosition(previous) && hasWorldPosition(player)
+        ? Math.hypot((player.x as number) - (previous.x as number),
+            (player.y as number) - (previous.y as number)) / elapsed
+        : 0;
+      const movementYaw = previous && hasWorldPosition(previous) && hasWorldPosition(player) && speed > 1
+        ? Math.atan2((player.y as number) - (previous.y as number),
+            (player.x as number) - (previous.x as number)) * 180 / Math.PI
+        : null;
+      return { ...player, speed, movement_yaw: movementYaw };
+    });
+    const markers3d: Perspective3DMarker[] = actors
+      .filter((actor) => actor.kind !== "player")
+      .map((actor) => ({
+        id: actor.id,
+        kind: actor.kind,
+        team: actor.team,
+        yaw: actor.yaw,
+        speed: actor.speed,
+        x: actor.x,
+        y: actor.y,
+        z: actor.z,
+        colour: actor.colour,
+        stale: actor.stale,
+      }));
+    try {
+      is3dRendered = playerPerspective3d.render({
+        width: rect.width,
+        height: rect.height,
+        radius: deadlockMapRadius,
+        replayPath: currentReplayPath,
+        mapName: currentReplayMapName,
+        mapTexture: getPerspectiveTexture(),
+        camera: {
+          x: camera.x,
+          y: camera.y,
+          z: camera.z,
+          yaw: camera.camera_yaw,
+          pitch: camera.camera_pitch,
+          roll: camera.camera_roll,
+          height: camera.camera_height,
+          heightRecorded: Number.isFinite(sample.camera_height),
+        },
+        cameraMode: playerFollowCameraMode,
+        localSlot: selectedPlayerSlot,
+        localHeroId: sample.hero_id,
+        players: players3d,
+        markers: markers3d,
+        timeSeconds,
+        floorZ: replayElevationBaselineZ ?? (sample.z ?? 0),
+      });
+      perspective3dStatus = playerPerspective3d.status;
+    } catch (error) {
+      perspective3dStatus = error instanceof Error ? error.message : String(error);
+    }
+  }
+  if (!is3dRendered) {
+  const background = context.createLinearGradient(0, 0, 0, rect.height);
+  background.addColorStop(0, "#111d2a");
+  background.addColorStop(0.52, "#1a2732");
+  background.addColorStop(1, "#090f16");
+  context.fillStyle = background;
+  context.fillRect(0, 0, rect.width, rect.height);
+
+    drawPerspectiveGround(context, camera, viewport, projectPoint);
   const projectedActors = actors
     .map((actor) => ({
       actor,
@@ -2461,68 +2408,8 @@ function renderPlayerPerspective(timeSeconds: number): void {
   context.stroke();
   context.restore();
 
-  let perspective3dStatus = "";
-  let is3dRendered = false;
-  if (playerPerspective3d) {
-    const previousPlayers = getPlayersAtTime(Math.max(0, timeSeconds - 0.12));
-    const players3d: Perspective3DPlayer[] = players.map((player) => {
-      const previous = previousPlayers.find((candidate) => candidate.slot === player.slot);
-      const elapsed = Math.min(0.12, Math.max(0.001, timeSeconds));
-      const speed = previous && hasWorldPosition(previous) && hasWorldPosition(player)
-        ? Math.hypot((player.x as number) - (previous.x as number),
-            (player.y as number) - (previous.y as number)) / elapsed
-        : 0;
-      const movementYaw = previous && hasWorldPosition(previous) && hasWorldPosition(player) && speed > 1
-        ? Math.atan2((player.y as number) - (previous.y as number),
-            (player.x as number) - (previous.x as number)) * 180 / Math.PI
-        : null;
-      return { ...player, speed, movement_yaw: movementYaw };
-    });
-    const markers3d: Perspective3DMarker[] = actors
-      .filter((actor) => actor.kind !== "player")
-      .map((actor) => ({
-        id: actor.id,
-        kind: actor.kind,
-        team: actor.team,
-        yaw: actor.yaw,
-        speed: actor.speed,
-        x: actor.x,
-        y: actor.y,
-        z: actor.z,
-        colour: actor.colour,
-        stale: actor.stale,
-      }));
-    try {
-      is3dRendered = playerPerspective3d.render({
-        width: rect.width,
-        height: rect.height,
-        radius: deadlockMapRadius,
-        replayPath: currentReplayPath,
-        mapName: currentReplayMapName,
-        mapTexture: getPerspectiveTexture(),
-        camera: {
-          x: camera.x,
-          y: camera.y,
-          z: camera.z,
-          yaw: camera.camera_yaw,
-          pitch: camera.camera_pitch,
-          roll: camera.camera_roll,
-          height: camera.camera_height,
-          heightRecorded: Number.isFinite(sample.camera_height),
-        },
-        cameraMode: playerFollowCameraMode,
-        localSlot: selectedPlayerSlot,
-        localHeroId: sample.hero_id,
-        players: players3d,
-        markers: markers3d,
-        timeSeconds,
-        floorZ: replayElevationBaselineZ ?? (sample.z ?? 0),
-      });
-      perspective3dStatus = playerPerspective3d.status;
-    } catch (error) {
-      perspective3dStatus = error instanceof Error ? error.message : String(error);
-    }
   }
+
   playerFollow3dCanvas.hidden = !is3dRendered;
   playerFollowCanvas.hidden = is3dRendered;
   playerFollowPanel.querySelector(".player-follow-scene")?.classList.toggle("is-3d", is3dRendered);
@@ -2654,17 +2541,18 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
   context.rect(viewport.x, viewport.y, viewport.width, viewport.height);
   context.clip();
 
-  const trailCanvas = updatePlayerTrailCache(
-    index,
-    timeSeconds,
-    rect.width,
-    rect.height,
-    pixelRatio,
-    viewport,
-  );
-  if (trailCanvas) context.drawImage(trailCanvas, 0, 0, rect.width, rect.height);
+  const duration = currentPlayerSnapshots[currentPlayerSnapshots.length - 1]?.time_seconds ?? 0;
+  const trailPending = playerTrails.draw(context, currentPlayerSnapshots, timeSeconds,
+    duration * playerTrailPercent / 100, deadlockMapRadius, viewport,
+    rect.width, rect.height, pixelRatio, PLAYER_COLOURS);
+  if (trailPending && !isPlaying && playerTrailFrame === undefined) {
+    playerTrailFrame = window.requestAnimationFrame(() => {
+      playerTrailFrame = undefined;
+      if (!isPlaying && !playerMapCanvas.hidden) renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
+    });
+  }
 
-  const visibleMapObjectCount = drawMapObjects(context, project, timeSeconds, viewport,
+  const visibleMapObjectCount = drawCachedMapObjects(context, project, timeSeconds, viewport,
     rect.width, rect.height, pixelRatio);
   const lastSeenPlayers = visiblePlayers.filter(({ player }) => player.is_stale).length;
   setTextIfChanged(mapPositionCount, visiblePlayers.length + " / 12 players · " +
@@ -2709,7 +2597,11 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
     context.fillText("No active player coordinates at this timestamp", viewport.x + 23, viewport.y + 37);
   }
   context.restore();
-  renderPlayerPerspective(timeSeconds);
+  const now = performance.now();
+  if (!isPlaying || lastPerspectiveRenderMs === undefined || now - lastPerspectiveRenderMs >= 33) {
+    renderPlayerPerspective(timeSeconds);
+    lastPerspectiveRenderMs = now;
+  }
 }
 
 
@@ -2994,7 +2886,7 @@ function advancePlaybackFrame(nowMs: number): void {
 
   currentSnapshotIndex = nextIndex;
   const shouldRenderMap = lastMapRenderMs === undefined ||
-    nowMs - lastMapRenderMs >= 1000 / 30 ||
+    nowMs - lastMapRenderMs >= 1000 / 60 - 1 ||
     playbackElapsedSeconds >= finalTime;
   if (shouldRenderMap) {
     renderPlayerMap(nextIndex, playbackElapsedSeconds);
@@ -3631,4 +3523,3 @@ if ("__TAURI_INTERNALS__" in window) {
 } else {
   setStatus("Run the desktop app to inspect local replay files.");
 }
-

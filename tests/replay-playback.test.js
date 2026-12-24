@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { advanceReplayTime, findSnapshotIndexAtOrBefore, interpolateMapObjects, interpolatePlayerPositions, visibleStaticMapMarkers } from "../src/replay-playback.js";
+import { advanceReplayTime, findSnapshotIndexAtOrBefore, interpolateMapObjects, interpolatePlayerPositions, playerTrailSegments, visibleStaticMapMarkers } from "../src/replay-playback.js";
 
 const snapshots = [0, 1, 2, 4, 7].map(time_seconds => ({ time_seconds }));
 
@@ -45,6 +45,56 @@ test("player positions interpolate continuously between one-second samples", () 
     { slot: 1, x: 50, y: 20, health: 100 },
   ]);
   assert.deepEqual(interpolatePlayerPositions(samples, 1), samples[1].players);
+});
+
+test("player interpolation rejects slot jumps and stale positions", () => {
+  const samples = [
+    { time_seconds: 0, players: [{ slot: 1, x: 0, y: 0, is_stale: false }] },
+    { time_seconds: 1, players: [{ slot: 1, x: 5000, y: 0, is_stale: false }] },
+  ];
+  assert.equal(interpolatePlayerPositions(samples, 0.5)[0].x, 0);
+  samples[1].players[0].x = 100;
+  samples[1].players[0].is_stale = true;
+  assert.equal(interpolatePlayerPositions(samples, 0.5)[0].x, 0);
+});
+
+test("player trails clip to the selected lifetime and map viewport", () => {
+  const samples = [
+    { time_seconds: 0, players: [{ slot: 2, x: -100, y: 0, is_stale: false }] },
+    { time_seconds: 2, players: [{ slot: 2, x: 100, y: 0, is_stale: false }] },
+  ];
+  const lines = playerTrailSegments(samples, 0, 1, 0.5, 1.5, 100, {
+    x: 10, y: 20, width: 200, height: 100,
+  });
+  assert.deepEqual(lines, [{
+    slot: 2, from: { x: 60, y: 70 }, to: { x: 160, y: 70 },
+  }]);
+});
+
+test("player trail segments break at stale samples, gaps and teleports", () => {
+  const samples = [
+    { time_seconds: 0, players: [{ slot: 0, x: 0, y: 0, is_stale: false }] },
+    { time_seconds: 1, players: [{ slot: 0, x: 100, y: 0, is_stale: false }] },
+    { time_seconds: 2, players: [{ slot: 0, x: 100, y: 0, is_stale: true }] },
+    { time_seconds: 3, players: [{ slot: 0, x: 9000, y: 0, is_stale: false }] },
+    { time_seconds: 9, players: [{ slot: 0, x: 9100, y: 0, is_stale: false }] },
+  ];
+  assert.deepEqual(playerTrailSegments(samples, 0, 4, 0, 9, 10000, {
+    x: 0, y: 0, width: 100, height: 100,
+  }), [{
+    slot: 0, from: { x: 50, y: 50 }, to: { x: 50.5, y: 50 },
+  }]);
+});
+
+test("player trail clipping gives the same result after a backward seek", () => {
+  const samples = Array.from({ length: 130 }, (_, i) => ({
+    time_seconds: i / 30,
+    players: [{ slot: 1, x: i * 10, y: i * 3, is_stale: false }],
+  }));
+  const view = { x: 0, y: 0, width: 256, height: 256 };
+  const expected = playerTrailSegments(samples, 0, 89, 0.5, 2.9, 2000, view);
+  playerTrailSegments(samples, 0, 129, 1.5, 4.3, 2000, view);
+  assert.deepEqual(playerTrailSegments(samples, 0, 89, 0.5, 2.9, 2000, view), expected);
 });
 
 test("player positions interpolate smoothly between denser 30 Hz samples", () => {
