@@ -17,6 +17,7 @@
             <span class="brand-meta">
               <small>DEADLOCK REPLAY COACH</small>
               <span class="app-version" id="app-version" title="Installed Afterlock version">VERSION…</span>
+              <button class="app-update" id="app-update" type="button">Check updates</button>
             </span>
           </span>
         </a>
@@ -78,6 +79,7 @@
                   <label><input type="checkbox" data-map-layer="deaths" checked /> Deaths</label>
                   <label><input type="checkbox" data-map-layer="gunfire" checked /> Gunfire / bullets</label>
                   <label><input type="checkbox" data-map-layer="abilities" checked /> Abilities</label>
+                  <label><input type="checkbox" data-map-layer="shops" checked /> Shops</label>
                   <label><input type="checkbox" data-map-layer="interactables" checked /> Other</label>
                   <label><input type="checkbox" data-map-art-layer="tunnels" /> Tunnels</label>
                   <label><input type="checkbox" data-map-art-layer="ratTunnels" /> Rat tunnels</label>
@@ -87,6 +89,7 @@
               <div class="player-map-footer">
                 <div class="player-map-legend" id="player-map-legend" aria-label="Player marker legend"></div>
                 <p id="map-source-text">Map artwork is loaded from Deadlock game-file assets. Player positions use the game's world-to-minimap coordinate transform.</p>
+                <p class="map-credit">Deadlock models and game content © Valve. Afterlock is an unofficial fan project, not affiliated with or endorsed by Valve. Hero models are converted from your Steam install on this PC.</p>
               </div>
             </div>
               <div class="snapshot-controls map-playback-controls" id="map-playback-controls" hidden role="group" aria-label="Replay timeline and playback controls">
@@ -101,6 +104,11 @@
                     <option value="4">4×</option>
                   </select>
                 </label>
+                <label class="trail-lifetime-control" for="player-trail-lifetime">
+                  <span>Trail</span>
+                  <input id="player-trail-lifetime" type="range" min="0" max="100" step="1" value="100" disabled aria-label="Player trail lifetime from zero seconds to the whole match" />
+                  <output id="player-trail-lifetime-readout" for="player-trail-lifetime">Whole match</output>
+                </label>
                 <span id="player-snapshot-tick">—</span>
               </div>
             <section class="player-follow-panel" id="player-follow-panel" hidden aria-label="Selected player perspective panel">
@@ -110,6 +118,7 @@
                   <strong id="player-follow-name">No player selected</strong>
                 </div>
                 <div class="player-follow-controls">
+                  <button class="player-follow-camera" id="player-follow-camera" type="button" title="Switch spectator camera">Camera: shoulder</button>
                   <button class="player-follow-control" id="player-follow-expand" type="button" aria-label="Expand player perspective panel" aria-pressed="false" title="Expand">⤢</button>
                   <button class="player-follow-control" id="player-follow-minimize" type="button" aria-label="Minimize player perspective panel" aria-pressed="false" title="Minimize">−</button>
                   <button class="player-follow-control player-follow-close" id="player-follow-close" type="button" aria-label="Close player follow panel" title="Close">×</button>
@@ -117,6 +126,7 @@
               </header>
               <div class="player-follow-scene">
                 <canvas id="player-follow-canvas" aria-label="Reconstructed 3D perspective from the selected hero camera"></canvas>
+                <canvas id="player-follow-3d-canvas" hidden aria-label="3D Deadlock replay scene using locally converted hero models"></canvas>
                 <div class="player-follow-scene-message" id="player-follow-scene-message" hidden></div>
               </div>
               <div class="player-follow-footer" id="player-follow-footer">
@@ -227,6 +237,30 @@
                 </table>
               </div>
             </section>
+            <section class="item-purchase-inspector" aria-label="Player shop purchase history">
+              <div class="card-heading item-purchase-heading">
+                <div><h3>Player shop activity</h3><p>Recorded purchases, upgrades, sales and ability changes up to the current replay time.</p></div>
+                <div class="item-purchase-tools">
+                  <label for="item-purchase-player-filter">Player</label>
+                  <select id="item-purchase-player-filter" aria-label="Filter shop activity by player">
+                    <option value="all">All players</option>
+                    <option value="0">Player 1</option><option value="1">Player 2</option>
+                    <option value="2">Player 3</option><option value="3">Player 4</option>
+                    <option value="4">Player 5</option><option value="5">Player 6</option>
+                    <option value="6">Player 7</option><option value="7">Player 8</option>
+                    <option value="8">Player 9</option><option value="9">Player 10</option>
+                    <option value="10">Player 11</option><option value="11">Player 12</option>
+                  </select>
+                  <span class="count-pill" id="item-purchase-count">0</span>
+                </div>
+              </div>
+              <div class="table-wrap item-purchase-table-wrap">
+                <table>
+                  <thead><tr><th>Match time</th><th>Player</th><th>Item or ability</th><th>Change</th></tr></thead>
+                  <tbody id="item-purchase-rows"><tr><td colspan="4" class="empty-cell">Load a replay to inspect shop activity.</td></tr></tbody>
+                </table>
+              </div>
+            </section>
             <p class="report-note" id="report-note"></p>
           </section>
         </section>
@@ -287,9 +321,11 @@
         <p>Drag a Deadlock replay file from Windows Explorer or your Linux file manager and drop it anywhere inside the Afterlock window.</p>
         <p>This build accepts raw <code>.dem</code> files, Zstandard-compressed files, and BZip2-compressed files such as <code>.dem.bz2</code> downloads. It detects compression from the contents and decompresses locally to a temporary file (2 GiB maximum).</p>
         <p class="dialog-note">After parsing, Afterlock loads current top-down Deadlock map image layers and places anonymous player snapshots using the game minimap's world-coordinate transform. Map artwork is fetched from the Deadlock API; replay files and player samples are never uploaded.</p>
+        <p class="dialog-note">Deadlock and its character models, maps, textures and other game content are Valve property. Afterlock is an unofficial fan project and is not affiliated with or endorsed by Valve.</p>
         <button class="button button-primary dialog-done" type="button" id="close-help">Got it</button>
       </dialog>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
+

@@ -72,13 +72,58 @@ export function interpolateMapObjects(snapshots, timeSeconds) {
   return current.objects.map((object, index) => {
     const later = pairs[index];
     if (!later || (object.x === later.x && object.y === later.y && object.z === later.z)) return object;
+    const yaw = Number.isFinite(object.yaw_radians) && Number.isFinite(later.yaw_radians)
+      ? object.yaw_radians + Math.atan2(Math.sin(later.yaw_radians - object.yaw_radians),
+          Math.cos(later.yaw_radians - object.yaw_radians)) * progress
+      : object.yaw_radians;
     return {
       ...object,
       x: object.x + (later.x - object.x) * progress,
       y: object.y + (later.y - object.y) * progress,
       z: object.z + (later.z - object.z) * progress,
+      ...(Number.isFinite(yaw) ? { yaw_radians: yaw } : {}),
     };
   });
+}
+
+// Map samples do not currently include actor facing. Derive a stable heading
+// from movement, retaining it while the actor stands still. Run once after
+// loading so playback and seeking produce the same result.
+export function annotateMapObjectFacing(snapshots) {
+  const movingKinds = new Set(["trooper", "neutral", "guardian", "walker", "base_guardian", "patron", "mid_boss"]);
+  const tracks = new Map();
+  for (const snapshot of snapshots) {
+    const time = snapshot.time_seconds;
+    for (const object of snapshot.objects) {
+      if (!movingKinds.has(object.kind) || object.is_stale ||
+          ![time, object.x, object.y].every(Number.isFinite)) {
+        object.yaw_radians = null;
+        continue;
+      }
+      const key = object.entity_index + ":" + object.entity_serial;
+      let track = tracks.get(key);
+      if (!track || time <= track.seen || time - track.seen > 1.5) {
+        track = { x: object.x, y: object.y, time, seen: time, yaw: null };
+        tracks.set(key, track);
+      } else {
+        const dx = object.x - track.x, dy = object.y - track.y;
+        const distance = Math.hypot(dx, dy);
+        const elapsed = Math.max(0.1, time - track.time);
+        if (distance > 1000 || distance / elapsed > 4500) {
+          // A teleport or a reused entity must not turn toward the old position.
+          track.yaw = null;
+          track.x = object.x; track.y = object.y; track.time = time;
+        } else if (distance >= 5) {
+          const heading = Math.atan2(dy, dx);
+          track.yaw = track.yaw === null ? heading : track.yaw +
+            Math.atan2(Math.sin(heading - track.yaw), Math.cos(heading - track.yaw)) * 0.5;
+          track.x = object.x; track.y = object.y; track.time = time;
+        }
+        track.seen = time;
+      }
+      object.yaw_radians = track.yaw;
+    }
+  }
 }
 
 // Replay snapshots are immutable after loading. Reuse entity matches across
@@ -327,3 +372,4 @@ export function abilityEventsVisibleAtTime(events, timeSeconds) {
   }
   return visible;
 }
+

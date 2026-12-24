@@ -90,6 +90,8 @@ export function createPerspectiveProjector(camera, viewport, fieldOfView = 74) {
   const pitch = camera.camera_pitch * Math.PI / 180;
   const sinYaw = Math.sin(yaw), cosYaw = Math.cos(yaw);
   const sinPitch = Math.sin(pitch), cosPitch = Math.cos(pitch);
+  const roll = (Number.isFinite(camera.camera_roll) ? camera.camera_roll : 0) * Math.PI / 180;
+  const sinRoll = Math.sin(roll), cosRoll = Math.cos(roll);
   const focalLength = Math.min(viewport.width, viewport.height) /
     (2 * Math.tan(fieldOfView * Math.PI / 360));
   return point => {
@@ -98,14 +100,17 @@ export function createPerspectiveProjector(camera, viewport, fieldOfView = 74) {
     const dx = point.x - camera.x;
     const dy = point.y - camera.y;
     const dz = point.z - camera.z;
-    const right = -sinYaw * dx + cosYaw * dy;
+    const right = sinYaw * dx - cosYaw * dy;
     const forward = cosYaw * dx + sinYaw * dy;
     const cameraUp = cosPitch * dz + sinPitch * forward;
     const depth = cosPitch * forward - sinPitch * dz;
     if (!Number.isFinite(depth) || depth <= 24) return null;
-    const x = viewport.width / 2 + focalLength * right / depth;
-    const y = viewport.height * 0.52 - focalLength * cameraUp / depth;
+    const rolledRight = right * cosRoll - cameraUp * sinRoll;
+    const rolledUp = right * sinRoll + cameraUp * cosRoll;
+    const x = viewport.width / 2 + focalLength * rolledRight / depth;
+    const y = viewport.height * 0.52 - focalLength * rolledUp / depth;
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
     return { x, y, depth };
   };
 }
+

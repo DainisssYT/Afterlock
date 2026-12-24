@@ -9,8 +9,9 @@ import infoIcon from "../assets/icons/tabler/info-circle.svg?url";
 import routeIcon from "../assets/icons/tabler/route.svg?url";
 import { fitImageContain, getMapRenderPixelRatio, projectWorldPosition, worldToMapFraction } from "./map-geometry.js";
 import { buildMapEndpointUrl, getTrustedMapImageUrl, isCurrentMapLoad } from "./map-assets.js";
-import { abilityEventsVisibleAtTime, advanceReplayTime, clearReplayInterpolationCache, estimateElevationBaseline, filterPlausibleDeathEvents, findSnapshotIndexAtOrBefore, getCampTimersAtTime, indexStaticMapMarkerRemovals, interpolateMapObjects, interpolatePlayerPositions, projectilesVisibleAtTime, scaleForElevation } from "./replay-playback.js";
+import { abilityEventsVisibleAtTime, advanceReplayTime, annotateMapObjectFacing, clearReplayInterpolationCache, estimateElevationBaseline, filterPlausibleDeathEvents, findSnapshotIndexAtOrBefore, getCampTimersAtTime, indexStaticMapMarkerRemovals, interpolateMapObjects, interpolatePlayerPositions, projectilesVisibleAtTime, scaleForElevation } from "./replay-playback.js";
 import { createPerspectiveProjector, interpolatePlayerPerspective, type PerspectiveProjector } from "./player-perspective.js";
+import { PlayerPerspective3D, type Perspective3DMarker, type Perspective3DPlayer } from "./player-perspective-3d.js";
 
 interface CountRow {
   name: string;
@@ -73,6 +74,7 @@ interface MapObjectSample {
   z: number;
   health: number | null;
   max_health: number | null;
+  yaw_radians?: number | null;
 }
 
 interface NeutralCampTimerSample {
@@ -162,6 +164,15 @@ interface AbilityMapEvent {
   status_impact: number | null;
 }
 
+interface ItemPurchaseEvent {
+  tick: number;
+  time_seconds: number;
+  player_slot: number;
+  ability_id: number;
+  item_name: string;
+  change: string;
+}
+
 interface StaticMapEntity {
   position: [number, number, number];
   kind?: string | null;
@@ -233,6 +244,7 @@ interface ReplayPreflightReport {
   player_deaths: PlayerDeathMapEvent[];
   projectile_events: ProjectileMapEvent[];
   ability_events: AbilityMapEvent[];
+  item_purchase_events: ItemPurchaseEvent[];
   map_object_sample_interval_ticks: number;
   tick_interval_seconds: number;
   field_sample_interval: number;
@@ -269,6 +281,8 @@ const byId = <T extends HTMLElement>(id: string): T => {
 };
 
 const appVersionLabel = byId<HTMLSpanElement>("app-version");
+const appUpdateButton = byId<HTMLButtonElement>("app-update");
+let installedVersion: string | null = null;
 const statusLine = byId<HTMLSpanElement>("status-line");
 const matchContext = byId<HTMLSpanElement>("match-context");
 const dropTarget = byId<HTMLElement>("drop-target");
@@ -276,9 +290,12 @@ const playerFollowPanel = byId<HTMLElement>("player-follow-panel");
 const playerFollowHeader = byId<HTMLElement>("player-follow-header");
 const playerFollowName = byId<HTMLSpanElement>("player-follow-name");
 const playerFollowCanvas = byId<HTMLCanvasElement>("player-follow-canvas");
+const playerFollow3dCanvas = byId<HTMLCanvasElement>("player-follow-3d-canvas");
 const playerFollowSceneMessage = byId<HTMLDivElement>("player-follow-scene-message");
 const playerFollowStatus = byId<HTMLSpanElement>("player-follow-status");
 const playerFollowExpandButton = byId<HTMLButtonElement>("player-follow-expand");
+const playerFollowCameraButton = byId<HTMLButtonElement>("player-follow-camera");
+let playerFollowCameraMode: "shoulder" | "eye" = "shoulder";
 const playerFollowMinimizeButton = byId<HTMLButtonElement>("player-follow-minimize");
 const playerFollowCloseButton = byId<HTMLButtonElement>("player-follow-close");
 const dropState = byId<HTMLDivElement>("drop-state");
@@ -290,6 +307,9 @@ const toast = byId<HTMLDivElement>("toast");
 const helpDialog = byId<HTMLDialogElement>("help-dialog");
 const playerSnapshotRows = byId<HTMLTableSectionElement>("player-snapshot-rows");
 const playerSnapshotSlider = byId<HTMLInputElement>("player-snapshot-slider");
+const itemPurchaseRows = byId<HTMLTableSectionElement>("item-purchase-rows");
+const itemPurchaseCount = byId<HTMLSpanElement>("item-purchase-count");
+const itemPurchasePlayerFilter = byId<HTMLSelectElement>("item-purchase-player-filter");
 const playerMapArt = byId<HTMLDivElement>("player-map-art");
 const playerMapBaseImage = byId<HTMLImageElement>("player-map-base");
 const playerMapTunnelsImage = byId<HTMLImageElement>("player-map-tunnels");
@@ -306,12 +326,24 @@ const mapSourceText = byId<HTMLParagraphElement>("map-source-text");
 const playerMapLegend = byId<HTMLDivElement>("player-map-legend");
 const playToggle = byId<HTMLButtonElement>("player-play-toggle");
 const playbackSpeedSelect = byId<HTMLSelectElement>("player-playback-speed");
+const playerTrailLifetimeSlider = byId<HTMLInputElement>("player-trail-lifetime");
+const playerTrailLifetimeReadout = byId<HTMLOutputElement>("player-trail-lifetime-readout");
 const mapPositionCount = byId<HTMLSpanElement>("map-position-count");
 const timelineFill = document.querySelector<HTMLSpanElement>(".timeline-track-fill");
 const replayTimelineTime = byId<HTMLSpanElement>("replay-timeline-time");
 
 byId<HTMLImageElement>("info-icon").src = infoIcon;
 byId<HTMLImageElement>("route-icon").src = routeIcon;
+
+let playerPerspective3d: PlayerPerspective3D | null = null;
+try {
+  playerPerspective3d = new PlayerPerspective3D(
+    playerFollow3dCanvas,
+    () => renderPlayerPerspective(playbackElapsedSeconds),
+  );
+} catch {
+  playerFollow3dCanvas.hidden = true;
+}
 
 function loadInstalledVersion(): void {
   if (!("__TAURI_INTERNALS__" in window)) {
@@ -322,6 +354,7 @@ function loadInstalledVersion(): void {
 
   void getVersion()
     .then((version) => {
+      installedVersion = version;
       appVersionLabel.textContent = "v" + version;
       appVersionLabel.title = "Installed Afterlock version " + version;
     })
@@ -332,6 +365,55 @@ function loadInstalledVersion(): void {
 }
 
 loadInstalledVersion();
+
+async function checkForAfterlockUpdate(): Promise<void> {
+  appUpdateButton.disabled = true;
+  appUpdateButton.textContent = "Checking…";
+  const releasePage = "https://github.com/DainisssYT/Afterlock/releases/latest";
+  try {
+    const response = await fetch("https://api.github.com/repos/DainisssYT/Afterlock/releases/latest", {
+      headers: { Accept: "application/vnd.github+json" },
+      cache: "no-store",
+    });
+    if (!response.ok) throw new Error("GitHub release lookup failed.");
+    const release = await response.json() as {
+      tag_name?: unknown;
+      assets?: Array<{ name?: unknown; browser_download_url?: unknown }>;
+    };
+    const latestVersion = typeof release.tag_name === "string" ? release.tag_name.replace(/^v/i, "") : "";
+    if (installedVersion && latestVersion && latestVersion === installedVersion.replace(/^v/i, "")) {
+      showToast("Afterlock is up to date.");
+      return;
+    }
+    const installer = release.assets?.find((asset) =>
+      typeof asset.name === "string" && asset.name.toLowerCase().endsWith(".exe") &&
+      typeof asset.browser_download_url === "string",
+    );
+    const downloadUrl = typeof installer?.browser_download_url === "string"
+      ? installer.browser_download_url
+      : releasePage;
+    if ("__TAURI_INTERNALS__" in window) {
+      await invoke("open_external_url", { url: downloadUrl });
+    } else {
+      window.open(downloadUrl, "_blank", "noopener,noreferrer");
+    }
+    showToast(latestVersion ? "Opening Afterlock " + latestVersion + " installer." : "Opening the latest Afterlock release.");
+  } catch {
+    try {
+      if ("__TAURI_INTERNALS__" in window) {
+        await invoke("open_external_url", { url: releasePage });
+      } else {
+        window.open(releasePage, "_blank", "noopener,noreferrer");
+      }
+      showToast("Opening the latest Afterlock release.");
+    } catch {
+      showToast("Could not open the latest Afterlock release.");
+    }
+  } finally {
+    appUpdateButton.disabled = false;
+    appUpdateButton.textContent = "Check updates";
+  }
+}
 
 const PLAYER_COLOURS = [
   "#55C0D5", "#E87569", "#83C98D", "#E2B75F",
@@ -346,6 +428,8 @@ let currentDestroyedMapProps: DestroyedMapProp[] = [];
 let currentDeathEvents: PlayerDeathMapEvent[] = [];
 let currentProjectileEvents: ProjectileMapEvent[] = [];
 let currentAbilityEvents: AbilityMapEvent[] = [];
+let currentItemPurchaseEvents: ItemPurchaseEvent[] = [];
+let itemPurchasePlayerSlotFilter: number | null = null;
 let selectedPlayerSlot: number | null = null;
 let currentMapPlayerHitTargets: PlayerMapHitTarget[] = [];
 let playerFollowPanelDragPointer: number | null = null;
@@ -377,6 +461,7 @@ let mapLayerVisibility = {
   deaths: true,
   gunfire: true,
   abilities: true,
+  shops: true,
 };
 let mapArtLayerVisibility = {
   tunnels: false,
@@ -386,6 +471,7 @@ let currentSnapshotIndex = 0;
 let mapTeamOrder: number[] = [];
 let currentReplayMapName = "";
 let currentReplayBuildNumber = "";
+let currentReplayPath = "";
 let deadlockMapRadius = 0;
 let deadlockMapAssetVersion: number | null = null;
 let deadlockMapAssetsReady = false;
@@ -406,8 +492,20 @@ let playerTrailCanvas: HTMLCanvasElement | null = null;
 let playerTrailContext: CanvasRenderingContext2D | null = null;
 let playerTrailCacheIndex = -1;
 let playerTrailCacheKey = "";
+let playerTrailCacheStartIndex = -1;
 let playerTrailFrame: number | undefined;
 let playerTrailLastPoints = new Map<number, { x: number; y: number; time: number }>();
+const PLAYER_TRAIL_PREFERENCE_KEY = "afterlock.playerTrailPercent";
+let playerTrailPercent = (() => {
+  try {
+    const saved = window.localStorage.getItem(PLAYER_TRAIL_PREFERENCE_KEY);
+    if (saved === null) return 100;
+    const stored = Number(saved);
+    return Number.isFinite(stored) ? Math.max(0, Math.min(100, Math.round(stored))) : 100;
+  } catch {
+    return 100;
+  }
+})();
 let playerPositionsCache: { snapshots: PlayerSnapshot[]; time: number; players: PlayerSample[] } | null = null;
 let mapObjectsCache: { snapshots: MapObjectSnapshot[]; time: number; objects: MapObjectSample[] } | null = null;
 let staticMarkerVisibilityCache: {
@@ -580,6 +678,7 @@ async function waitForReplaySampleBatches(
     currentMapObjectSnapshots = [];
     throw new Error("The replay inspector's sample counts did not match the streamed timeline data.");
   }
+  annotateMapObjectFacing(currentMapObjectSnapshots);
 }
 
 function addTableRows(
@@ -702,6 +801,23 @@ function formatReplayClock(seconds: number): string {
   const tenths = Math.floor((safe - Math.floor(safe)) * 10);
   return String(minutes).padStart(2, "0") + ":" +
     String(wholeSeconds).padStart(2, "0") + "." + String(tenths);
+}
+
+function updatePlayerTrailLifetimeReadout(): void {
+  if (playerTrailPercent <= 0) {
+    playerTrailLifetimeReadout.value = "0s";
+    playerTrailLifetimeReadout.textContent = "0s";
+    return;
+  }
+  if (playerTrailPercent >= 100) {
+    playerTrailLifetimeReadout.value = "Whole match";
+    playerTrailLifetimeReadout.textContent = "Whole match";
+    return;
+  }
+  const duration = currentPlayerSnapshots[currentPlayerSnapshots.length - 1]?.time_seconds ?? 0;
+  const label = formatReplayClock(duration * playerTrailPercent / 100);
+  playerTrailLifetimeReadout.value = label;
+  playerTrailLifetimeReadout.textContent = label;
 }
 
 function renderPlayerMapLegend(): void {
@@ -885,6 +1001,7 @@ function isMapLayerEnabled(kind: string): boolean {
   if (["urn", "urn_pad", "urn_spawn"].includes(kind)) return mapLayerVisibility.urn;
   if (kind === "sinners_sacrifice") return mapLayerVisibility.sinners;
   if (kind === "death") return mapLayerVisibility.deaths;
+  if (kind === "shop") return mapLayerVisibility.shops;
   return mapLayerVisibility.interactables;
 }
 
@@ -932,6 +1049,23 @@ function getVisibleStaticMapMarkers(timeSeconds: number): StaticMapMarker[] {
     cache.removalCount = count;
   }
   return cache.visible;
+}
+
+function getDisplayedMapObjectKind(object: MapObjectSample): string {
+  if (object.kind !== "crate" && object.kind !== "breakable") return object.kind;
+  let nearest: StaticMapMarker | null = null;
+  let nearestDistanceSquared = 256 * 256;
+  for (const marker of currentStaticMapMarkers) {
+    if (marker.kind !== "wooden_crate" && marker.kind !== "metal_crate") continue;
+    const dx = marker.x - object.x;
+    const dy = marker.y - object.y;
+    const distanceSquared = dx * dx + dy * dy;
+    if (distanceSquared < nearestDistanceSquared) {
+      nearest = marker;
+      nearestDistanceSquared = distanceSquared;
+    }
+  }
+  return nearest?.kind ?? object.kind;
 }
 
 const mapSymbolSprites = new Map<string, HTMLCanvasElement>();
@@ -1006,6 +1140,16 @@ function paintMapSymbol(
     context.rotate(-Math.PI / 4);
     context.fillStyle = "#fff2b0";
     context.fillRect(-1, -3, 2, 6);
+  } else if (kind === "shop") {
+    context.beginPath();
+    context.arc(0, 0, 9, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
+    context.fillStyle = "#10202a";
+    context.font = "900 9px Inter, sans-serif";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText("$", 0, 0.5);
   } else if (kind === "trooper" || kind === "neutral") {
     context.beginPath();
     context.arc(0, 0, kind === "trooper" ? 3.2 : 2.7, 0, Math.PI * 2);
@@ -1149,6 +1293,8 @@ function getStaticMapLayer(
   const sinners: StaticMapMarker[] = [];
   for (const marker of markers) {
     if (!isMapLayerEnabled(marker.kind)) continue;
+    // Breakable objects only appear after their replay entity is observed.
+    if (["wooden_crate", "metal_crate", "crate", "golden_statue", "breakable"].includes(marker.kind)) continue;
     // These can be replaced by a live replay entity, so draw them separately.
     if (marker.kind === "sinners_sacrifice") {
       sinners.push(marker);
@@ -1221,13 +1367,16 @@ function drawMapObjects(
   }
 
   for (const object of dynamic) {
-    if (!isMapLayerEnabled(object.kind)) continue;
+    const displayKind = getDisplayedMapObjectKind(object);
+    if (!isMapLayerEnabled(displayKind)) continue;
     const point = project(object.x, object.y);
     if (!point) continue;
     let colour = getMapTeamColour(object.team_num);
-    if (object.kind === "crate" || object.kind === "breakable") {
+    if (displayKind === "wooden_crate" || displayKind === "crate" || displayKind === "breakable") {
       colour = "#ad835b";
-    } else if (object.kind === "golden_statue") {
+    } else if (displayKind === "metal_crate") {
+      colour = "#aebac4";
+    } else if (displayKind === "golden_statue") {
       colour = "#f0c64c";
     } else if (object.kind === "guardian" || object.kind === "walker" ||
         object.kind === "base_guardian" || object.kind === "shrine") {
@@ -1247,8 +1396,8 @@ function drawMapObjects(
     context.save();
     context.globalAlpha = object.is_stale ? 0.38 : 1;
     if (object.is_stale) lastSeenMapObjectMarkers += 1;
-    drawMapSymbol(context, point.x, point.y, object.kind, colour, scale);
-    const showObjectiveHealth = ["guardian", "walker", "base_guardian", "shrine", "patron", "mid_boss", "sinners_sacrifice"].includes(object.kind);
+    drawMapSymbol(context, point.x, point.y, displayKind, colour, scale);
+    const showObjectiveHealth = ["guardian", "walker", "base_guardian", "shrine", "patron", "mid_boss", "sinners_sacrifice"].includes(displayKind);
     drawMapHealthBar(
       context, point.x, point.y + 10 * scale,
       object.health, object.max_health, 17 * scale, showObjectiveHealth,
@@ -1411,8 +1560,11 @@ function drawMapObjects(
 
 function describeLoadedMapAssets(versionLabel: string): string {
   const objectiveStatus = currentStaticObjectiveMarkers.length.toLocaleString() + " static objective locations";
+  const staticInteractableCount = currentStaticMapMarkers.filter((marker) =>
+    !["wooden_crate", "metal_crate", "crate", "golden_statue", "breakable"].includes(marker.kind),
+  ).length;
   const interactableStatus = staticMapEntityDataAvailable
-    ? currentStaticMapMarkers.length.toLocaleString() + " static interactable/camp locations"
+    ? staticInteractableCount.toLocaleString() + " static interactable/camp locations; breakable props follow replay entities"
     : "static interactable positions unavailable in this asset build";
   const urnStatus = urnTrackingAvailable ? "Urn carrier tracking available" : "Urn carrier tracking unavailable (Boon data catalog missing)";
   const mapVersionStatus = "Replay header build " + (currentReplayBuildNumber || "unknown") +
@@ -1605,6 +1757,7 @@ function invalidatePlayerTrailCache(): void {
   }
   playerTrailCacheIndex = -1;
   playerTrailCacheKey = "";
+  playerTrailCacheStartIndex = -1;
   playerTrailLastPoints.clear();
   if (playerTrailContext && playerTrailCanvas) {
     playerTrailContext.clearRect(0, 0, playerTrailCanvas.width, playerTrailCanvas.height);
@@ -1625,6 +1778,7 @@ function resetReplayRenderCaches(): void {
 
 function updatePlayerTrailCache(
   index: number,
+  timeSeconds: number,
   canvasWidth: number,
   canvasHeight: number,
   pixelRatio: number,
@@ -1642,19 +1796,44 @@ function updatePlayerTrailCache(
   const cacheKey = [
     pixelWidth, pixelHeight, pixelRatio,
     viewport.x, viewport.y, viewport.width, viewport.height,
+    playerTrailPercent,
   ].join(":");
-  if (cacheKey !== playerTrailCacheKey) {
+  const duration = currentPlayerSnapshots[currentPlayerSnapshots.length - 1]?.time_seconds ?? 0;
+  const trailStartTime = Math.max(0, timeSeconds - duration * playerTrailPercent / 100);
+  const firstVisibleIndex = playerTrailPercent >= 100
+    ? 0
+    : Math.max(0, findSnapshotIndexAtOrBefore(currentPlayerSnapshots, trailStartTime));
+  const shouldReset = cacheKey !== playerTrailCacheKey || index < playerTrailCacheIndex ||
+    firstVisibleIndex !== playerTrailCacheStartIndex;
+  if (shouldReset) {
     playerTrailCanvas.width = pixelWidth;
     playerTrailCanvas.height = pixelHeight;
     playerTrailCacheKey = cacheKey;
-    playerTrailCacheIndex = -1;
+    playerTrailCacheIndex = firstVisibleIndex;
+    playerTrailCacheStartIndex = firstVisibleIndex;
     playerTrailLastPoints.clear();
+    const seed = currentPlayerSnapshots[firstVisibleIndex];
+    if (seed) {
+      for (const player of seed.players) {
+        if (!hasWorldPosition(player)) continue;
+        const point = projectWorldPosition(
+          player.x as number,
+          player.y as number,
+          deadlockMapRadius,
+          viewport,
+        );
+        if (point) playerTrailLastPoints.set(player.slot, {
+          x: point.x,
+          y: point.y,
+          time: seed.time_seconds,
+        });
+      }
+    }
   }
 
-  if (index < playerTrailCacheIndex) {
+  if (index < 0 || playerTrailPercent === 0) {
     trailContext.clearRect(0, 0, pixelWidth, pixelHeight);
-    playerTrailCacheIndex = -1;
-    playerTrailLastPoints.clear();
+    return playerTrailCanvas;
   }
 
   if (index <= playerTrailCacheIndex) return playerTrailCanvas;
@@ -1667,7 +1846,7 @@ function updatePlayerTrailCache(
 
   const deadline = performance.now() + 4;
   let processedIndex = playerTrailCacheIndex;
-  for (let snapshotIndex = playerTrailCacheIndex + 1;
+  for (let snapshotIndex = Math.max(playerTrailCacheStartIndex + 1, 1);
     snapshotIndex <= index && snapshotIndex < currentPlayerSnapshots.length;
     snapshotIndex += 1) {
     const sample = currentPlayerSnapshots[snapshotIndex];
@@ -1692,14 +1871,22 @@ function updatePlayerTrailCache(
       }
 
       const previous = playerTrailLastPoints.get(player.slot);
-      if (previous && sample.time_seconds - previous.time <= 3.5) {
+      if (previous && sample.time_seconds - previous.time <= 3.5 && sample.time_seconds >= trailStartTime) {
+        const startPoint = previous.time < trailStartTime && sample.time_seconds > previous.time
+          ? {
+              x: previous.x + (point.x - previous.x) *
+                Math.max(0, Math.min(1, (trailStartTime - previous.time) / (sample.time_seconds - previous.time))),
+              y: previous.y + (point.y - previous.y) *
+                Math.max(0, Math.min(1, (trailStartTime - previous.time) / (sample.time_seconds - previous.time))),
+            }
+          : previous;
         trailContext.beginPath();
         trailContext.strokeStyle = PLAYER_COLOURS[player.slot % PLAYER_COLOURS.length];
         trailContext.globalAlpha = 0.38;
         trailContext.lineWidth = 2.2;
         trailContext.lineCap = "round";
         trailContext.lineJoin = "round";
-        trailContext.moveTo(previous.x, previous.y);
+        trailContext.moveTo(startPoint.x, startPoint.y);
         trailContext.lineTo(point.x, point.y);
         trailContext.stroke();
       }
@@ -2048,6 +2235,9 @@ function renderPlayerPerspective(timeSeconds: number): void {
     getPlayersAtTime(timeSeconds),
   );
   if (!sample || !hasWorldPosition(sample)) {
+    playerFollow3dCanvas.hidden = true;
+    playerFollowCanvas.hidden = false;
+    playerFollowPanel.querySelector(".player-follow-scene")?.classList.remove("is-3d");
     setTextIfChanged(playerFollowName, "Player " + (selectedPlayerSlot + 1));
     setTextIfChanged(playerFollowStatus, "No player position at this replay time");
     playerFollowSceneMessage.hidden = false;
@@ -2070,6 +2260,7 @@ function renderPlayerPerspective(timeSeconds: number): void {
     camera_pitch: Number.isFinite(sample.camera_pitch)
       ? sample.camera_pitch as number
       : 55,
+    camera_roll: Number.isFinite(sample.camera_roll) ? sample.camera_roll as number : 0,
     camera_height: cameraHeight,
   };
   const viewport = { width: rect.width, height: rect.height };
@@ -2078,12 +2269,16 @@ function renderPlayerPerspective(timeSeconds: number): void {
   drawPerspectiveGround(context, camera, viewport, projectPoint);
 
   const actors: Array<{
+    id: string;
     kind: string;
     label: string;
     x: number;
     y: number;
     z: number;
     colour: string;
+    team: number | null;
+    yaw: number | null;
+    speed: number;
     stale?: boolean;
     health?: number | null;
     maxHealth?: number | null;
@@ -2093,22 +2288,37 @@ function renderPlayerPerspective(timeSeconds: number): void {
   for (const player of players) {
     if (player.slot === selectedPlayerSlot || !hasWorldPosition(player)) continue;
     actors.push({
+      id: `player:${player.slot}`,
       kind: "player",
       label: "P" + (player.slot + 1),
       x: player.x as number,
       y: player.y as number,
       z: Number.isFinite(player.z) ? player.z as number : sample.z ?? 0,
       colour: PLAYER_COLOURS[player.slot % PLAYER_COLOURS.length],
+      team: player.team_num,
+      yaw: player.camera_yaw,
+      speed: 0,
       stale: player.is_stale,
       health: player.health,
       maxHealth: player.max_health,
     });
   }
 
-  for (const object of getMapObjectsAtTime(timeSeconds)) {
+  const previousObjectTime = Math.max(0, timeSeconds - 0.15);
+  const previousObjects = new Map(getMapObjectsAtTime(previousObjectTime)
+    .map((object) => [`${object.entity_index}:${object.entity_serial}`, object]));
+  const liveObjects = getMapObjectsAtTime(timeSeconds);
+  for (const object of liveObjects) {
     if (!isMapLayerEnabled(object.kind)) continue;
+    const id = `${object.entity_index}:${object.entity_serial}`;
+    const previous = previousObjects.get(id);
+    const dx = previous && !previous.is_stale ? object.x - previous.x : 0;
+    const dy = previous && !previous.is_stale ? object.y - previous.y : 0;
+    const distance = Math.hypot(dx, dy);
+    const displayKind = getDisplayedMapObjectKind(object);
     actors.push({
-      kind: object.kind,
+      id: `entity:${id}`,
+      kind: displayKind,
       label: object.kind === "trooper" ? "TROOPER"
         : object.kind === "neutral" ? "NEUTRAL"
         : object.kind === "guardian" ? "GUARDIAN"
@@ -2119,7 +2329,10 @@ function renderPlayerPerspective(timeSeconds: number): void {
       x: object.x,
       y: object.y,
       z: object.z,
-      colour: perspectiveMarkerColour(object.kind, object.team_num),
+      colour: perspectiveMarkerColour(displayKind, object.team_num),
+      team: object.team_num,
+      yaw: object.yaw_radians ?? null,
+      speed: distance > 1000 ? 0 : distance / Math.max(0.001, timeSeconds - previousObjectTime),
       stale: object.is_stale,
       health: object.health,
       maxHealth: object.max_health,
@@ -2129,25 +2342,40 @@ function renderPlayerPerspective(timeSeconds: number): void {
   const staticMarkers = getVisibleStaticMapMarkers(timeSeconds);
   for (const marker of staticMarkers) {
     if (!isMapLayerEnabled(marker.kind)) continue;
+    if (["wooden_crate", "metal_crate", "crate", "breakable", "golden_statue", "sinners_sacrifice"].includes(marker.kind)) continue;
+    // Replay entities take precedence over a fixed map marker at the same spot.
+    if (liveObjects.some((object) => object.kind === marker.kind &&
+        Math.hypot(object.x - marker.x, object.y - marker.y) < 256)) continue;
     actors.push({
+      id: `static:${marker.kind}:${marker.x}:${marker.y}:${marker.z}`,
       kind: marker.kind,
       label: marker.label ?? marker.kind.replaceAll("_", " ").toUpperCase(),
       x: marker.x,
       y: marker.y,
       z: marker.z,
       colour: perspectiveMarkerColour(marker.kind, marker.team),
+      team: marker.team,
+      yaw: null,
+      speed: 0,
     });
   }
 
   for (const objective of currentStaticObjectiveMarkers) {
     if (!mapLayerVisibility.objectives) continue;
+    const x = objective.x * deadlockMapRadius * 2 - deadlockMapRadius;
+    const y = deadlockMapRadius - objective.y * deadlockMapRadius * 2;
+    if (liveObjects.some((object) => object.kind === objective.kind && Math.hypot(object.x - x, object.y - y) < 256)) continue;
     actors.push({
+      id: `objective:${objective.kind}:${objective.x}:${objective.y}`,
       kind: objective.kind,
       label: objective.kind.replaceAll("_", " ").toUpperCase(),
-      x: objective.x * deadlockMapRadius * 2 - deadlockMapRadius,
-      y: deadlockMapRadius - objective.y * deadlockMapRadius * 2,
+      x,
+      y,
       z: Number.isFinite(sample.z) ? sample.z as number : 0,
       colour: getMapTeamColour(objective.team),
+      team: objective.team,
+      yaw: null,
+      speed: 0,
     });
   }
 
@@ -2233,23 +2461,90 @@ function renderPlayerPerspective(timeSeconds: number): void {
   context.stroke();
   context.restore();
 
+  let perspective3dStatus = "";
+  let is3dRendered = false;
+  if (playerPerspective3d) {
+    const previousPlayers = getPlayersAtTime(Math.max(0, timeSeconds - 0.12));
+    const players3d: Perspective3DPlayer[] = players.map((player) => {
+      const previous = previousPlayers.find((candidate) => candidate.slot === player.slot);
+      const elapsed = Math.min(0.12, Math.max(0.001, timeSeconds));
+      const speed = previous && hasWorldPosition(previous) && hasWorldPosition(player)
+        ? Math.hypot((player.x as number) - (previous.x as number),
+            (player.y as number) - (previous.y as number)) / elapsed
+        : 0;
+      const movementYaw = previous && hasWorldPosition(previous) && hasWorldPosition(player) && speed > 1
+        ? Math.atan2((player.y as number) - (previous.y as number),
+            (player.x as number) - (previous.x as number)) * 180 / Math.PI
+        : null;
+      return { ...player, speed, movement_yaw: movementYaw };
+    });
+    const markers3d: Perspective3DMarker[] = actors
+      .filter((actor) => actor.kind !== "player")
+      .map((actor) => ({
+        id: actor.id,
+        kind: actor.kind,
+        team: actor.team,
+        yaw: actor.yaw,
+        speed: actor.speed,
+        x: actor.x,
+        y: actor.y,
+        z: actor.z,
+        colour: actor.colour,
+        stale: actor.stale,
+      }));
+    try {
+      is3dRendered = playerPerspective3d.render({
+        width: rect.width,
+        height: rect.height,
+        radius: deadlockMapRadius,
+        replayPath: currentReplayPath,
+        mapName: currentReplayMapName,
+        mapTexture: getPerspectiveTexture(),
+        camera: {
+          x: camera.x,
+          y: camera.y,
+          z: camera.z,
+          yaw: camera.camera_yaw,
+          pitch: camera.camera_pitch,
+          roll: camera.camera_roll,
+          height: camera.camera_height,
+          heightRecorded: Number.isFinite(sample.camera_height),
+        },
+        cameraMode: playerFollowCameraMode,
+        localSlot: selectedPlayerSlot,
+        localHeroId: sample.hero_id,
+        players: players3d,
+        markers: markers3d,
+        timeSeconds,
+        floorZ: replayElevationBaselineZ ?? (sample.z ?? 0),
+      });
+      perspective3dStatus = playerPerspective3d.status;
+    } catch (error) {
+      perspective3dStatus = error instanceof Error ? error.message : String(error);
+    }
+  }
+  playerFollow3dCanvas.hidden = !is3dRendered;
+  playerFollowCanvas.hidden = is3dRendered;
+  playerFollowPanel.querySelector(".player-follow-scene")?.classList.toggle("is-3d", is3dRendered);
+
   const selectedLabel = "PLAYER " + (selectedPlayerSlot + 1) +
     " · HERO " + (sample.hero_id ?? "UNKNOWN");
   setTextIfChanged(playerFollowName, selectedLabel);
   const healthReadout = Number.isFinite(sample.health) && Number.isFinite(sample.max_health)
     ? " · HP " + formatSampleValue(sample.health) + "/" + formatSampleValue(sample.max_health)
     : "";
-  const status = (hasRecordedCamera
-    ? "Recorded hero camera · "
-    : "Estimated facing direction · ") + formatReplayClock(timeSeconds) + healthReadout +
-    (sample.is_stale ? " · LAST SEEN" : "");
+  const status = (is3dRendered && playerFollowCameraMode === "shoulder" ? "Shoulder view · " : "Eye view · ") +
+    (hasRecordedCamera ? "Recorded aim · " : "Estimated facing direction · ") + formatReplayClock(timeSeconds) + healthReadout +
+    (sample.is_stale ? " · LAST SEEN" : "") +
+    (is3dRendered && perspective3dStatus ? " · " + perspective3dStatus : "");
   setTextIfChanged(playerFollowStatus, status);
-  playerFollowSceneMessage.hidden = false;
-  setTextIfChanged(playerFollowSceneMessage,
-    (hasRecordedCamera
+  playerFollowSceneMessage.hidden = is3dRendered;
+  setTextIfChanged(playerFollowSceneMessage, is3dRendered
+    ? "3D Deadlock models and replay actors · Midtown geometry streams from the local game installation when available."
+    : (hasRecordedCamera
       ? "Recorded camera orientation"
       : "Camera angle missing; orientation estimated from movement") +
-    " · Reconstructed from the minimap texture and replay entities; full game geometry and hero models are not in the replay sample.");
+      " · Reconstructed from the minimap texture and replay entities; local Deadlock models are loading when available.");
 }
 
 const playerMarkerSprites = new Map<string, HTMLCanvasElement>();
@@ -2361,6 +2656,7 @@ function renderPlayerMap(index: number, timeSeconds = currentPlayerSnapshots[ind
 
   const trailCanvas = updatePlayerTrailCache(
     index,
+    timeSeconds,
     rect.width,
     rect.height,
     pixelRatio,
@@ -2763,6 +3059,7 @@ function renderPlayerSnapshot(index: number, keepPlaybackClock = false, renderMa
     cell.textContent = "No player controller / pawn samples were found in this replay.";
     row.append(cell);
     playerSnapshotRows.append(row);
+    renderItemPurchaseTimeline(playbackElapsedSeconds);
     if (renderMap) renderPlayerMap(0, 0);
     updateReplayTimeline(0);
     updatePlaybackButton();
@@ -2803,9 +3100,41 @@ function renderPlayerSnapshot(index: number, keepPlaybackClock = false, renderMa
     playerSnapshotRows.deleteRow(-1);
   }
 
+  renderItemPurchaseTimeline(playbackElapsedSeconds);
   if (renderMap) renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
   updateReplayTimeline(keepPlaybackClock ? playbackElapsedSeconds : snapshot.time_seconds);
   updatePlaybackButton();
+}
+
+function renderItemPurchaseTimeline(timeSeconds: number): void {
+  const visibleEvents = currentItemPurchaseEvents.filter((event) =>
+    event.time_seconds <= timeSeconds + 0.001 &&
+    (itemPurchasePlayerSlotFilter === null || event.player_slot === itemPurchasePlayerSlotFilter),
+  ).sort((a, b) => b.time_seconds - a.time_seconds);
+  itemPurchaseCount.textContent = visibleEvents.length.toLocaleString();
+  itemPurchaseRows.replaceChildren();
+  if (visibleEvents.length === 0) {
+    const row = itemPurchaseRows.insertRow();
+    const cell = row.insertCell();
+    cell.colSpan = 4;
+    cell.className = "empty-cell";
+    cell.textContent = timeSeconds <= 0
+      ? "No shop changes recorded yet."
+      : "No matching shop changes at this match time.";
+    return;
+  }
+
+  for (const event of visibleEvents) {
+    const row = itemPurchaseRows.insertRow();
+    const timeCell = row.insertCell();
+    timeCell.textContent = formatReplayClock(event.time_seconds);
+    const playerCell = row.insertCell();
+    playerCell.textContent = "Player " + (event.player_slot + 1);
+    const itemCell = row.insertCell();
+    itemCell.textContent = event.item_name || "Item #" + event.ability_id;
+    const changeCell = row.insertCell();
+    changeCell.textContent = event.change.replaceAll("_", " ");
+  }
 }
 
 function renderReport(report: ReplayPreflightReport): void {
@@ -2882,6 +3211,11 @@ function renderReport(report: ReplayPreflightReport): void {
     .filter((event) => Number.isFinite(event.time_seconds) &&
       (event.event_kind === "used" || event.event_kind === "notify"))
     .sort((a, b) => a.time_seconds - b.time_seconds);
+  currentItemPurchaseEvents = (report.item_purchase_events ?? [])
+    .filter((event) => Number.isFinite(event.time_seconds) && event.time_seconds >= 0 &&
+      Number.isInteger(event.player_slot) && event.player_slot >= 0 && event.player_slot < 12 &&
+      Number.isInteger(event.ability_id) && event.ability_id > 0)
+    .sort((a, b) => a.time_seconds - b.time_seconds);
   campTimerDataAvailable = report.camp_timer_data_available === true;
   replayElevationBaselineZ = estimateElevationBaseline(currentPlayerSnapshots);
   currentReplayBuildNumber = report.build_number || "";
@@ -2924,6 +3258,9 @@ function renderReport(report: ReplayPreflightReport): void {
     currentPlayerSnapshots.length.toLocaleString();
   playToggle.disabled = currentPlayerSnapshots.length < 2;
   playbackSpeedSelect.disabled = currentPlayerSnapshots.length < 2;
+  playerTrailLifetimeSlider.disabled = currentPlayerSnapshots.length < 1;
+  playerTrailLifetimeSlider.value = String(playerTrailPercent);
+  updatePlayerTrailLifetimeReadout();
   renderPlayerSnapshot(0);
   void loadDeadlockMapAssets();
 
@@ -2955,6 +3292,7 @@ async function inspectReplay(path: string): Promise<void> {
   }
 
   showBusy(fileName);
+  currentReplayPath = path;
 
   const inspectionId = ++nextInspectionId;
   activeInspectionId = inspectionId;
@@ -2967,6 +3305,10 @@ async function inspectReplay(path: string): Promise<void> {
   currentDeathEvents = [];
   currentProjectileEvents = [];
   currentAbilityEvents = [];
+  currentItemPurchaseEvents = [];
+  itemPurchasePlayerSlotFilter = null;
+  itemPurchasePlayerFilter.value = "all";
+  renderItemPurchaseTimeline(0);
   campTimerDataAvailable = false;
   replayElevationBaselineZ = null;
   currentReplayBuildNumber = "";
@@ -3004,6 +3346,7 @@ async function inspectReplay(path: string): Promise<void> {
     campTimerDataAvailable = false;
     replayElevationBaselineZ = null;
     currentReplayBuildNumber = "";
+    currentReplayPath = "";
     const message = typeof error === "string" ? error : String(error);
     showError(message || "Replay inspection failed.");
   }
@@ -3024,6 +3367,7 @@ function clearReplay(): void {
   campTimerDataAvailable = false;
   replayElevationBaselineZ = null;
   currentReplayBuildNumber = "";
+  currentReplayPath = "";
   playerSampleBatches.clear();
   mapObjectSampleBatches.clear();
   replaySampleChunkWaiter?.();
@@ -3049,6 +3393,8 @@ function clearReplay(): void {
   results.hidden = true;
   mapPlaybackControls.hidden = true;
   playerMapOverlay.classList.remove("has-playback-controls");
+  playerTrailLifetimeSlider.disabled = true;
+  updatePlayerTrailLifetimeReadout();
   analysisState.hidden = true;
   dropState.hidden = false;
   clearButton.disabled = true;
@@ -3095,6 +3441,11 @@ playerMapCanvas.addEventListener("pointerleave", () => {
 });
 
 playerFollowCloseButton.addEventListener("click", () => closePlayerFollowPanel());
+playerFollowCameraButton.addEventListener("click", () => {
+  playerFollowCameraMode = playerFollowCameraMode === "shoulder" ? "eye" : "shoulder";
+  setTextIfChanged(playerFollowCameraButton, `Camera: ${playerFollowCameraMode}`);
+  renderPlayerPerspective(playbackElapsedSeconds);
+});
 playerFollowExpandButton.addEventListener("click", togglePlayerFollowExpanded);
 playerFollowMinimizeButton.addEventListener("click", togglePlayerFollowMinimized);
 playerFollowHeader.addEventListener("pointerdown", beginPlayerFollowPanelDrag);
@@ -3109,6 +3460,26 @@ playerSnapshotSlider.addEventListener("input", () => {
   stopPlayback();
   renderPlayerSnapshot(Number(playerSnapshotSlider.value));
 });
+
+itemPurchasePlayerFilter.addEventListener("change", () => {
+  const selectedValue = itemPurchasePlayerFilter.value;
+  itemPurchasePlayerSlotFilter = selectedValue === "all" ? null : Number(selectedValue);
+  renderItemPurchaseTimeline(playbackElapsedSeconds);
+});
+
+playerTrailLifetimeSlider.value = String(playerTrailPercent);
+playerTrailLifetimeSlider.addEventListener("input", () => {
+  playerTrailPercent = Math.max(0, Math.min(100, Number(playerTrailLifetimeSlider.value) || 0));
+  try {
+    window.localStorage.setItem(PLAYER_TRAIL_PREFERENCE_KEY, String(playerTrailPercent));
+  } catch {
+    // Keep the current preference for this session if storage is unavailable.
+  }
+  invalidatePlayerTrailCache();
+  updatePlayerTrailLifetimeReadout();
+  if (!playerMapCanvas.hidden) renderPlayerMap(currentSnapshotIndex, playbackElapsedSeconds);
+});
+updatePlayerTrailLifetimeReadout();
 
 playToggle.addEventListener("click", () => {
   if (isPlaying) {
@@ -3189,6 +3560,7 @@ byId<HTMLButtonElement>("close-help").addEventListener("click", () => {
 });
 
 byId<HTMLButtonElement>("clear-replay").addEventListener("click", clearReplay);
+appUpdateButton.addEventListener("click", () => { void checkForAfterlockUpdate(); });
 
 if ("__TAURI_INTERNALS__" in window) {
   void getCurrentWebview()
@@ -3259,3 +3631,4 @@ if ("__TAURI_INTERNALS__" in window) {
 } else {
   setStatus("Run the desktop app to inspect local replay files.");
 }
+

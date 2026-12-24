@@ -23,7 +23,11 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' asset: data: https://assets-bucket.deadlock-api.com; style-src 'self'; font-src 'self' data:; script-src 'self'; connect-src ipc: http://ipc.localhost https://api.deadlock-api.com"
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["$APPCACHE/**/*"]
+      },
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data: https://assets-bucket.deadlock-api.com; style-src 'self'; font-src 'self' data:; script-src 'self'; connect-src ipc: http://ipc.localhost asset: http://asset.localhost https://api.deadlock-api.com https://api.github.com"
     }
   },
   "bundle": {
@@ -37,3 +41,4 @@
     ]
   }
 }
+

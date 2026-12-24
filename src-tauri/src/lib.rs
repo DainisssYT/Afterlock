@@ -1,6 +1,7 @@
 use boon::{FieldValue, Parser};
 use boon_proto::proto::{
-    CCitadelUserMessageImportantAbilityUsed, CCitadelUserMsgAbilityNotify,
+    CCitadelUserMessageImportantAbilityUsed, CCitadelUserMsgAbilitiesChanged,
+    CCitadelUserMsgAbilityNotify,
     CMsgBulletImpact, CMsgFireBullets, CMsgVector,
 };
 use prost::Message;
@@ -8,10 +9,32 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
+#[cfg(target_os = "windows")]
+use std::io::Cursor;
 use tempfile::NamedTempFile;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Instant;
+#[cfg(target_os = "windows")]
+use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+#[cfg(target_os = "windows")]
+use sha2::{Digest, Sha256};
 use tauri::Emitter;
+use tauri::Manager;
+
+#[cfg(target_os = "windows")]
+const VRF_CLI_RELEASE_URL: &str = "https://github.com/ValveResourceFormat/ValveResourceFormat/releases/download/21.2/cli-windows-x64.zip";
+#[cfg(target_os = "windows")]
+const VRF_CLI_SHA256: &str = "baf2c34a5d6a7b8424a9f67444823871bdf585f3a3be8d1bd1c2e92974da41ba";
+const HERO_MODEL_PATHS: &str = include_str!("../hero-model-paths.json");
+const HERO_ANIMATION_FILTER: &str = concat!(
+    "primary_stand_idle,primary_run_center,out_of_combat_stand_idle,out_of_combat_run_center,",
+    "primary_idle_no_target,no_target_run_center,item_stand_idle,item_run_center,",
+    "primary_run_s,primary_run_e,primary_run_w,out_of_combat_run_s,out_of_combat_run_e,out_of_combat_run_w,",
+    "no_target_run_s,no_target_run_e,no_target_run_w,item_run_s,item_run_e,item_run_w"
+);
+static LOCAL_MODEL_EXPORT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 const FIELD_SAMPLE_INTERVAL: u64 = 256;
 const PLAYER_PAWN_CLASS: &str = "CCitadelPlayerPawn";
@@ -274,6 +297,16 @@ struct AbilityMapEvent {
     status_impact: Option<u32>,
 }
 
+#[derive(Debug, Serialize, Clone)]
+struct ItemPurchaseEvent {
+    tick: i32,
+    time_seconds: f64,
+    player_slot: u8,
+    ability_id: u32,
+    item_name: String,
+    change: String,
+}
+
 fn finite_vector(vector: Option<&CMsgVector>) -> Option<[f32; 3]> {
     let vector = vector?;
     let position = [vector.x?, vector.y?, vector.z?];
@@ -345,6 +378,7 @@ struct ReplayPreflightReport {
     player_deaths: Vec<PlayerDeathMapEvent>,
     projectile_events: Vec<ProjectileMapEvent>,
     ability_events: Vec<AbilityMapEvent>,
+    item_purchase_events: Vec<ItemPurchaseEvent>,
     map_object_sample_interval_ticks: i32,
     parse_duration_ms: u64,
     notes: String,
@@ -480,7 +514,9 @@ fn is_dynamic_map_object_kind(kind: &str) -> bool {
             | "patron"
             | "mid_boss"
             | "urn"
+            | "crate"
             | "breakable"
+            | "golden_statue"
             | "rejuvenator"
             | "soul_bag"
             | "healing_snack"
@@ -594,7 +630,8 @@ fn map_object_is_alive(kind: &str, life_state: Option<i64>, health: Option<i64>,
     }
     let has_life_and_health = matches!(kind,
         "trooper" | "neutral" | "guardian" | "walker" | "base_guardian" |
-        "shrine" | "patron" | "mid_boss" | "sinners_sacrifice");
+        "shrine" | "patron" | "mid_boss" | "sinners_sacrifice" |
+        "crate" | "breakable" | "golden_statue");
     if has_life_and_health
         && max_health.is_some_and(|maximum| maximum > 0)
         && health.is_some_and(|current| current <= 0)
@@ -613,6 +650,444 @@ async fn inspect_replay(
     tauri::async_runtime::spawn_blocking(move || inspect_replay_file(path, app, inspection_id))
         .await
         .map_err(|error| format!("Replay worker failed: {error}"))?
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let release_page = "https://github.com/DainisssYT/Afterlock/releases/latest";
+    let is_installer_download = url
+        .strip_prefix("https://github.com/DainisssYT/Afterlock/releases/download/")
+        .is_some_and(|path| {
+            path.contains('/')
+                && path.to_ascii_lowercase().ends_with(".exe")
+                && path.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-')
+                })
+        });
+    if url != release_page && !is_installer_download {
+        return Err("The update link is not an Afterlock release URL.".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = Command::new("cmd.exe");
+        command.args(["/C", "start", "", url.as_str()]);
+        command
+    };
+    #[cfg(target_os = "linux")]
+    let mut command = {
+        let mut command = Command::new("xdg-open");
+        command.arg(&url);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("open");
+        command.arg(&url);
+        command
+    };
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    let mut command = {
+        let _ = url;
+        return Err("Opening update links is not supported on this platform.".to_string());
+    };
+
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Could not open the Afterlock release: {error}"))
+}
+
+fn steam_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for variable in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] {
+        if let Ok(value) = std::env::var(variable) {
+            let base = PathBuf::from(value);
+            roots.push(if variable == "LOCALAPPDATA" {
+                base.join("Steam")
+            } else {
+                base.join("Steam")
+            });
+        }
+    }
+    if let Ok(user_profile) = std::env::var("USERPROFILE") {
+        roots.push(PathBuf::from(user_profile).join(".steam/steam"));
+    }
+
+    let mut libraries = Vec::new();
+    for root in &roots {
+        let library_file = root.join("steamapps/libraryfolders.vdf");
+        let Ok(contents) = std::fs::read_to_string(library_file) else { continue };
+        for line in contents.lines().filter(|line| line.contains("\"path\"")) {
+            let Some(after_key) = line.split("\"path\"").nth(1) else { continue };
+            let mut quoted = after_key.split('"').filter(|part| !part.trim().is_empty());
+            let Some(path) = quoted.next() else { continue };
+            libraries.push(PathBuf::from(path.replace("\\\\", "\\")));
+        }
+    }
+    roots.extend(libraries);
+    roots.sort();
+    roots.dedup();
+    roots
+}
+
+fn has_deadlock_vpk(path: &Path) -> bool {
+    path.join("pak01_dir.vpk").is_file()
+}
+
+fn find_deadlock_citadel(replay_path: &str) -> Result<PathBuf, String> {
+    let replay = Path::new(replay_path);
+    let replay_start = if replay.is_file() { replay.parent() } else { Some(replay) };
+    if let Some(start) = replay_start {
+        for ancestor in start.ancestors() {
+            if has_deadlock_vpk(ancestor) {
+                return Ok(ancestor.to_path_buf());
+            }
+            let candidate = ancestor.join("game/citadel");
+            if has_deadlock_vpk(&candidate) {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    for steam_root in steam_roots() {
+        let candidate = steam_root.join("steamapps/common/Deadlock/game/citadel");
+        if has_deadlock_vpk(&candidate) {
+            return Ok(candidate);
+        }
+    }
+    Err("Afterlock could not find Deadlock's local VPK files. Keep the Steam install in its library folder and reload the replay.".to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn source2viewer_cli(cache_root: &Path) -> Result<PathBuf, String> {
+    let install_dir = cache_root.join("third-party/source2viewer/21.2");
+    let cli_path = install_dir.join("Source2Viewer-CLI.exe");
+    if cli_path.is_file() {
+        return Ok(cli_path);
+    }
+
+    std::fs::create_dir_all(&install_dir)
+        .map_err(|error| format!("Could not prepare Source 2 Viewer: {error}"))?;
+    let response = ureq::get(VRF_CLI_RELEASE_URL)
+        .set("User-Agent", "Afterlock-local-model-export")
+        .timeout(Duration::from_secs(120))
+        .call()
+        .map_err(|error| format!("Could not download the official Source 2 Viewer CLI: {error}"))?;
+    let mut archive_bytes = Vec::new();
+    response
+        .into_reader()
+        .take(80 * 1024 * 1024)
+        .read_to_end(&mut archive_bytes)
+        .map_err(|error| format!("Could not read the Source 2 Viewer download: {error}"))?;
+    let digest = format!("{:x}", Sha256::digest(&archive_bytes));
+    if digest != VRF_CLI_SHA256 {
+        return Err("The Source 2 Viewer download did not match its published SHA-256. No files were extracted.".to_string());
+    }
+
+    let mut archive = zip::ZipArchive::new(Cursor::new(archive_bytes))
+        .map_err(|error| format!("The Source 2 Viewer release was not a valid ZIP file: {error}"))?;
+    archive
+        .extract(&install_dir)
+        .map_err(|error| format!("Could not extract Source 2 Viewer: {error}"))?;
+    if !cli_path.is_file() {
+        return Err("The Source 2 Viewer archive did not contain its Windows CLI executable.".to_string());
+    }
+    Ok(cli_path)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn source2viewer_cli(_cache_root: &Path) -> Result<PathBuf, String> {
+    Err("Local Deadlock model conversion is currently supported on Windows x64 only.".to_string())
+}
+
+fn export_local_model(
+    cli: &Path,
+    game_root: &Path,
+    output_root: &Path,
+    resource_path: &str,
+    animations: Option<&str>,
+) -> Result<PathBuf, String> {
+    let output_path = output_root.join(resource_path).with_extension("glb");
+    if output_path.is_file() && std::fs::metadata(&output_path).map(|meta| meta.len() > 4096).unwrap_or(false) {
+        return Ok(output_path);
+    }
+    std::fs::create_dir_all(output_root)
+        .map_err(|error| format!("Could not prepare the local model cache: {error}"))?;
+
+    let pak = game_root.join("pak01_dir.vpk");
+    let run_export = |animation_filter: Option<&str>| {
+        let mut command = Command::new(cli);
+        command
+            .arg("-i").arg(&pak)
+            .arg("-o").arg(output_root)
+            .arg("--vpk_filepath").arg(resource_path)
+            .arg("--gltf_export_format").arg("glb")
+            .arg("--gltf_export_materials")
+            .arg("--gltf_textures_adapt");
+        if let Some(filter) = animation_filter {
+            command.arg("--gltf_animation_list").arg(filter);
+        }
+        command.output()
+    };
+    let first_attempt = run_export(animations)
+        .map_err(|error| format!("Could not start Source 2 Viewer: {error}"))?;
+    if !first_attempt.status.success() {
+        let retry = run_export(None)
+            .map_err(|error| format!("Could not start Source 2 Viewer: {error}"))?;
+        if !retry.status.success() {
+            let output = String::from_utf8_lossy(&retry.stderr);
+            let message = output.lines().rev().take(6).collect::<Vec<_>>().join(" ");
+            return Err(if message.is_empty() {
+                "Source 2 Viewer could not export this model from the installed Deadlock files.".to_string()
+            } else {
+                format!("Source 2 Viewer could not export this model: {message}")
+            });
+        }
+    }
+    if !output_path.is_file() {
+        return Err("Source 2 Viewer finished without writing the model GLB file.".to_string());
+    }
+    Ok(output_path)
+}
+
+#[tauri::command]
+async fn prepare_deadlock_hero_model(
+    app: tauri::AppHandle,
+    hero_id: i64,
+    replay_path: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _asset_lock = LOCAL_MODEL_EXPORT_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .map_err(|error| format!("Could not lock the local Deadlock model cache: {error}"))?;
+        let model_paths: BTreeMap<String, String> = serde_json::from_str(HERO_MODEL_PATHS)
+            .map_err(|error| format!("Afterlock's Deadlock hero catalogue is invalid: {error}"))?;
+        let resource_path = model_paths
+            .get(&hero_id.to_string())
+            .ok_or_else(|| format!("No Deadlock model path is known for hero ID {hero_id}."))?;
+        if resource_path.contains("/gen_man/") {
+            return Err("Deadlock does not provide a playable hero model for this hero ID yet.".to_string());
+        }
+        let game_root = find_deadlock_citadel(&replay_path)?;
+        let cache_root = app.path().app_cache_dir()
+            .map_err(|error| format!("Could not locate Afterlock's local model cache: {error}"))?
+            .join("Afterlock");
+        let cli = source2viewer_cli(&cache_root)?;
+        // Earlier exports could succeed without matching any animation clips.
+        let output_root = cache_root.join("DeadlockModels/hero-animations-v3");
+        let model = export_local_model(&cli, &game_root, &output_root, resource_path,
+            Some(HERO_ANIMATION_FILTER))?;
+        model.to_str()
+            .map(str::to_string)
+            .ok_or_else(|| "The exported model path is not valid UTF-8.".to_string())
+    })
+    .await
+    .map_err(|error| format!("Deadlock model export worker failed: {error}"))?
+}
+
+fn world_cache(app: &tauri::AppHandle, replay_path: &str) -> Result<(PathBuf, PathBuf), String> {
+    use std::hash::{Hash, Hasher};
+    let game_root = find_deadlock_citadel(replay_path)?;
+    let map = game_root.join("maps/dl_midtown.vpk");
+    let pak = game_root.join("pak01_dir.vpk");
+    let mut revision = std::collections::hash_map::DefaultHasher::new();
+    for file in [&map, &pak] {
+        let metadata = std::fs::metadata(file)
+            .map_err(|error| format!("Could not read the local Midtown archives: {error}"))?;
+        metadata.len().hash(&mut revision);
+        metadata.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|time| time.as_nanos()).hash(&mut revision);
+    }
+    let cache = app.path().app_cache_dir()
+        .map_err(|error| format!("Could not locate Afterlock's world cache: {error}"))?
+        .join("Afterlock");
+    let world = cache.join(format!("DeadlockWorld/midtown-{:016x}", revision.finish()));
+    Ok((game_root, world))
+}
+
+#[derive(Serialize, serde::Deserialize)]
+struct WorldBoundsRecord {
+    resource: String,
+    bounds: [f64; 6],
+}
+
+#[derive(Serialize)]
+struct WorldIndexData {
+    source: String,
+    bounds: HashMap<String, [f64; 6]>,
+}
+
+fn world_bounds_path(world: &Path, resource: &str) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    resource.hash(&mut hash);
+    world.join("bounds-v1").join(format!("{:016x}.json", hash.finish()))
+}
+
+fn valid_world_bounds(bounds: &[f64; 6]) -> bool {
+    bounds.iter().all(|value| value.is_finite()) &&
+        (0..3).all(|axis| bounds[axis] <= bounds[axis + 3])
+}
+
+#[tauri::command]
+async fn remember_deadlock_world_bounds(app: tauri::AppHandle, replay_path: String, resource: String, bounds: [f64; 6]) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !valid_world_bounds(&bounds) { return Err("Invalid world bounds.".into()); }
+        let (_, world) = world_cache(&app, &replay_path)?;
+        let path = world_bounds_path(&world, &resource);
+        let directory = path.parent().ok_or("Missing world bounds directory.")?;
+        std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+        let mut file = NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
+        serde_json::to_writer(&mut file, &WorldBoundsRecord { resource, bounds }).map_err(|error| error.to_string())?;
+        file.persist(path).map_err(|error| error.to_string())?;
+        Ok(())
+    }).await.map_err(|error| format!("World bounds worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn prepare_deadlock_world_index(app: tauri::AppHandle, replay_path: String) -> Result<WorldIndexData, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lock = LOCAL_MODEL_EXPORT_LOCK.get_or_init(|| Mutex::new(())).lock()
+            .map_err(|error| format!("Could not lock the local world cache: {error}"))?;
+        let (game, world) = world_cache(&app, &replay_path)?;
+        let index = world.join("index/maps/dl_midtown/worldnodes/n0.vwnod");
+        if !index.is_file() {
+            let cache = app.path().app_cache_dir().map_err(|error| error.to_string())?.join("Afterlock");
+            let cli = source2viewer_cli(&cache)?;
+            let output = world.join("index");
+            std::fs::create_dir_all(&output).map_err(|error| error.to_string())?;
+            let result = Command::new(cli).arg("-i").arg(game.join("maps/dl_midtown.vpk"))
+                .arg("-o").arg(&output).args(["--vpk_filepath", "maps/dl_midtown/worldnodes/n0.vwnod_c", "--decompile"])
+                .output().map_err(|error| format!("Could not start the world exporter: {error}"))?;
+            if !result.status.success() || !index.is_file() {
+                return Err("Source 2 Viewer could not read the local Midtown world index.".into());
+            }
+        }
+        let source = std::fs::read_to_string(index).map_err(|error| format!("Could not read the Midtown world index: {error}"))?;
+        let mut bounds = HashMap::new();
+        if let Ok(files) = std::fs::read_dir(world.join("bounds-v1")) {
+            for file in files.flatten() {
+                if let Ok(bytes) = std::fs::read(file.path()) {
+                    if let Ok(record) = serde_json::from_slice::<WorldBoundsRecord>(&bytes) {
+                        if valid_world_bounds(&record.bounds) {
+                            bounds.insert(record.resource, record.bounds);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(WorldIndexData { source, bounds })
+    }).await.map_err(|error| format!("World index worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn prepare_deadlock_world_model(app: tauri::AppHandle, replay_path: String, resource: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let valid_prefix = resource.starts_with("models/") || resource.starts_with("maps/dl_midtown/worldnodes/");
+        if !valid_prefix || !resource.ends_with(".vmdl") || resource.contains("..") ||
+            !resource.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'/' | b'_' | b'-' | b'.')) {
+            return Err("Invalid Midtown model resource.".into());
+        }
+        let _lock = LOCAL_MODEL_EXPORT_LOCK.get_or_init(|| Mutex::new(())).lock()
+            .map_err(|error| format!("Could not lock the local world cache: {error}"))?;
+        let (game, world) = world_cache(&app, &replay_path)?;
+        let output = world.join("models");
+        let model = output.join(&resource).with_extension("glb");
+        if !model.is_file() {
+            let cache = app.path().app_cache_dir().map_err(|error| error.to_string())?.join("Afterlock");
+            let cli = source2viewer_cli(&cache)?;
+            std::fs::create_dir_all(&output).map_err(|error| error.to_string())?;
+            let archive = if resource.starts_with("maps/") { game.join("maps/dl_midtown.vpk") } else { game.join("pak01_dir.vpk") };
+            let compiled = format!("{resource}_c");
+            let result = Command::new(cli).arg("-i").arg(archive).arg("-o").arg(output)
+                .arg("--vpk_filepath").arg(compiled)
+                .args(["--gltf_export_format", "glb", "--gltf_export_materials", "--gltf_textures_adapt"])
+                .output().map_err(|error| format!("Could not start the world exporter: {error}"))?;
+            if !result.status.success() || !model.is_file() {
+                return Err(format!("Could not export Midtown resource {resource}."));
+            }
+        }
+        model.to_str().map(str::to_string).ok_or_else(|| "Invalid world cache path.".into())
+    }).await.map_err(|error| format!("World model worker failed: {error}"))?
+}
+
+// Export a small group in one converter process. Keep batches bounded because
+// aggregate meshes and their textures can be large. Missing outputs are retried
+// individually by the viewer.
+#[tauri::command]
+async fn prepare_deadlock_world_models(app: tauri::AppHandle, replay_path: String, resources: Vec<String>) -> Result<Vec<Option<String>>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if resources.is_empty() || resources.len() > 4 || resources.iter().any(|resource| {
+            !(resource.starts_with("models/") || resource.starts_with("maps/dl_midtown/worldnodes/")) ||
+            !resource.ends_with(".vmdl") || resource.contains("..") ||
+            !resource.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'/' | b'_' | b'-' | b'.'))
+        }) {
+            return Err("Invalid Midtown model batch.".into());
+        }
+        let _lock = LOCAL_MODEL_EXPORT_LOCK.get_or_init(|| Mutex::new(())).lock()
+            .map_err(|error| format!("Could not lock the local world cache: {error}"))?;
+        let (game, world) = world_cache(&app, &replay_path)?;
+        let output = world.join("models");
+        let paths: Vec<_> = resources.iter().map(|resource| output.join(resource).with_extension("glb")).collect();
+        for map_archive in [true, false] {
+            let missing: Vec<_> = resources.iter().zip(&paths)
+                .filter(|(resource, path)| resource.starts_with("maps/") == map_archive && !path.is_file())
+                .map(|(resource, _)| format!("{resource}_c")).collect();
+            if missing.is_empty() { continue; }
+            let cache = app.path().app_cache_dir().map_err(|error| error.to_string())?.join("Afterlock");
+            let cli = source2viewer_cli(&cache)?;
+            std::fs::create_dir_all(&output).map_err(|error| error.to_string())?;
+            let archive = if map_archive { game.join("maps/dl_midtown.vpk") } else { game.join("pak01_dir.vpk") };
+            // Some resources may fail independently. Inspect the output files
+            // even if the converter reports a nonzero exit status.
+            let _ = Command::new(cli).arg("-i").arg(archive).arg("-o").arg(&output)
+                .arg("--vpk_filepath").arg(missing.join(","))
+                .args(["--gltf_export_format", "glb", "--gltf_export_materials", "--gltf_textures_adapt", "--threads", "2", "--quiet"])
+                .output().map_err(|error| format!("Could not start the world exporter: {error}"))?;
+        }
+        Ok(paths.iter().map(|path| if path.is_file() { path.to_str().map(str::to_string) } else { None }).collect())
+    }).await.map_err(|error| format!("World model batch worker failed: {error}"))?
+}
+
+// Model names follow the installed game's item and NPC definitions. Only known
+// kinds are mapped; unrecognized replay entities retain their marker.
+fn spectator_actor_resource(kind: &str, team: Option<i64>) -> Option<(&'static str, bool)> {
+    let resource = match (kind, team) {
+        ("wooden_crate" | "crate", _) => ("models/items/item_crate.vmdl_c", false),
+        ("metal_crate", _) => ("models/items/item_crate_tough_2.vmdl_c", false),
+        ("trooper", Some(2)) => ("models/npc_units/troopers/amber_trooper_01/amber_trooper_01.vmdl_c", true),
+        ("trooper", Some(3)) => ("models/npc_units/troopers/sapphire_trooper_01/sapphire_trooper_01.vmdl_c", true),
+        ("guardian" | "base_guardian", _) => ("models/npc/boss_tier_01_brazier_guardian/boss_tier_01_brazier_guardian.vmdl_c", true),
+        ("walker", _) => ("models/npc/boss_tier_02_sun_walker_v2/boss_tier_02_sun_walker.vmdl_c", true),
+        ("patron", Some(2)) => ("models/npc/patron_amber/patron_amber.vmdl_c", true),
+        ("patron", Some(3)) => ("models/npc/patron_sapphire/patron_sapphire.vmdl_c", true),
+        ("mid_boss", _) => ("models/npc/midboss/midboss.vmdl_c", true),
+        ("urn", _) => ("models/props_gameplay/idol_urn/idol_urn.vmdl_c", false),
+        ("sinners_sacrifice", _) => ("models/props_gameplay/sinners_sacrifice_vault/sinners_sacrifice.vmdl_c", false),
+        _ => return None,
+    };
+    Some(resource)
+}
+
+#[tauri::command]
+async fn prepare_deadlock_spectator_actor(
+    app: tauri::AppHandle, replay_path: String, kind: String, team: Option<i64>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (resource, animated) = spectator_actor_resource(&kind, team)
+            .ok_or_else(|| "No local model is mapped for this replay object.".to_string())?;
+        let _lock = LOCAL_MODEL_EXPORT_LOCK.get_or_init(|| Mutex::new(())).lock()
+            .map_err(|error| format!("Could not lock the local actor cache: {error}"))?;
+        let (game, world) = world_cache(&app, &replay_path)?;
+        let cache = app.path().app_cache_dir().map_err(|error| error.to_string())?.join("Afterlock");
+        let cli = source2viewer_cli(&cache)?;
+        let filter = "primary_idle_no_target,no_target_run_center,primary_stand_idle,primary_run_center,boss_tier1_stand_idle,shielded_idle,unshielded_idle,walk_center,idle,run";
+        let model = export_local_model(&cli, &game, &world.join("actors"), resource,
+            if animated { Some(filter) } else { None })?;
+        model.to_str().map(str::to_string).ok_or_else(|| "Invalid actor cache path.".into())
+    }).await.map_err(|error| format!("Spectator actor worker failed: {error}"))?
 }
 
 fn is_relevant_class(class_name: &str) -> bool {
@@ -688,16 +1163,10 @@ fn inspect_replay_file(
         .verify()
         .map_err(|error| format!("This does not look like a valid Deadlock demo: {error}"))?;
 
-    let map_name = {
-        let header = parser.file_header()
-            .map_err(|error| format!("Could not read replay metadata: {error}"))?;
-        format_optional_metadata(header.map_name)
-    };
-    let build_number = {
-        let header = parser.file_header()
-            .map_err(|error| format!("Could not read replay metadata: {error}"))?;
-        format_optional_metadata(header.build_num)
-    };
+    let replay_header = parser.file_header()
+        .map_err(|error| format!("Could not read replay metadata: {error}"))?;
+    let map_name = format_optional_metadata(replay_header.map_name);
+    let build_number = format_optional_metadata(replay_header.build_num);
     let info = parser.file_info()
         .map_err(|error| format!("Could not read replay information: {error}"))?;
     let duration_seconds = format!("{:?}", info.playback_time);
@@ -719,6 +1188,7 @@ fn inspect_replay_file(
     let mut player_deaths = Vec::<PlayerDeathMapEvent>::new();
     let mut projectile_events = Vec::<ProjectileMapEvent>::new();
     let mut ability_events = Vec::<AbilityMapEvent>::new();
+    let mut raw_item_purchase_events = Vec::<(i32, f64, u8, u32, String)>::new();
     for event in &events {
         *event_counts.entry(event.name.to_string()).or_default() += 1;
         if !event.keys.is_empty() {
@@ -747,6 +1217,25 @@ fn inspect_replay_file(
 
         let event_time = f64::from(event.tick) * tick_interval_seconds;
         match event.msg_type {
+            309 => {
+                if let Ok(message) = CCitadelUserMsgAbilitiesChanged::decode(event.payload.as_slice()) {
+                    if let (Some(player_slot), Some(ability_id)) = (
+                        message.purchaser_player_slot.filter(|slot| (0..12).contains(slot)),
+                        message.ability_id.filter(|id| *id != 0),
+                    ) {
+                        raw_item_purchase_events.push((
+                            event.tick,
+                            event_time,
+                            player_slot as u8,
+                            ability_id,
+                            boon::demo::ability_change_name(
+                                message.change,
+                                replay_header.game_directory.as_deref(),
+                            ).to_string(),
+                        ));
+                    }
+                }
+            }
             // Game-event protobufs: recorded firing ray and actual bullet impact trace.
             450 => {
                 if let Ok(message) = CMsgFireBullets::decode(event.payload.as_slice()) {
@@ -903,6 +1392,8 @@ fn inspect_replay_file(
     let initial_context = parser.parse_init()
         .map_err(|error| format!("Could not initialise replay state: {error}"))?;
     let stat_catalog_dir = boon::data::catalog_dir(None).ok();
+    let catalog_names = stat_catalog_dir.as_deref()
+        .and_then(|directory| boon::CatalogNames::from_directory(directory).ok());
     let stat_catalog = stat_catalog_dir.as_deref()
         .and_then(|directory| boon::hero_stats::StatCatalog::from_directory(directory).ok());
     let mut modifier_state = stat_catalog.as_ref()
@@ -1281,8 +1772,8 @@ fn inspect_replay_file(
                 let Some(kind) = map_object_kind(class_name) else {
                     continue;
                 };
-                // Fixed props and interactables are drawn from versioned map placements.
-                // Keep the high-frequency replay stream for moving units, objectives and Urn.
+                // Fixed interactables are drawn from versioned map placements. Breakable
+                // crates/statues use live entity lifetimes so they only appear after spawn.
                 if !is_dynamic_map_object_kind(kind) || map_object_stream_error.is_some() {
                     continue;
                 }
@@ -1455,6 +1946,21 @@ fn inspect_replay_file(
     let parse_duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
     let projectile_event_count = projectile_events.len();
     let ability_event_count = ability_events.len();
+    let item_purchase_events = raw_item_purchase_events
+        .into_iter()
+        .map(|(tick, time_seconds, player_slot, ability_id, change)| {
+            let internal_name = catalog_names.as_ref()
+                .map(|names| names.ability_name(ability_id))
+                .filter(|name| *name != "ABILITY_NOT_FOUND");
+            let item_name = internal_name
+                .and_then(|name| catalog_names.as_ref()
+                    .and_then(|names| names.ability_display_name(name))
+                    .or(Some(name)))
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("Item #{ability_id}"));
+            ItemPurchaseEvent { tick, time_seconds, player_slot, ability_id, item_name, change }
+        })
+        .collect();
 
     Ok(ReplayPreflightReport {
         file_name,
@@ -1481,6 +1987,7 @@ fn inspect_replay_file(
         player_deaths,
         projectile_events,
         ability_events,
+        item_purchase_events,
         map_object_sample_interval_ticks: map_object_sample_interval,
         parse_duration_ms,
         notes: format!(
@@ -1583,8 +2090,8 @@ mod tests {
             assert!(is_dynamic_map_object_kind(kind), "expected {kind} to be sampled while active");
         }
 
-        for kind in ["crate", "golden_statue"] {
-            assert!(!is_dynamic_map_object_kind(kind), "expected {kind} to use static map placements");
+        for kind in ["crate", "breakable", "golden_statue"] {
+            assert!(is_dynamic_map_object_kind(kind), "expected {kind} to follow its replay lifetime");
         }
         for kind in ["healing_snack", "sinners_sacrifice"] {
             assert!(is_dynamic_map_object_kind(kind), "expected {kind} to use live replay samples");
@@ -1754,7 +2261,16 @@ mod tests {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![inspect_replay])
+        .invoke_handler(tauri::generate_handler![
+            inspect_replay,
+            open_external_url,
+            prepare_deadlock_hero_model,
+            prepare_deadlock_world_index,
+            remember_deadlock_world_bounds,
+            prepare_deadlock_world_model,
+            prepare_deadlock_world_models,
+            prepare_deadlock_spectator_actor
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Afterlock");
 }
