@@ -2258,6 +2258,7 @@ function renderPlayerPerspective(timeSeconds: number): void {
     camera_pitch: Number.isFinite(sample.camera_pitch)
       ? sample.camera_pitch as number
       : 55,
+    camera_roll: Number.isFinite(sample.camera_roll) ? sample.camera_roll as number : 0,
     camera_height: cameraHeight,
   };
   const viewport = { width: rect.width, height: rect.height };
@@ -2499,6 +2500,7 @@ function renderPlayerPerspective(timeSeconds: number): void {
           z: camera.z,
           yaw: camera.camera_yaw,
           pitch: camera.camera_pitch,
+          roll: camera.camera_roll,
         },
         cameraMode: playerFollowCameraMode,
         localSlot: selectedPlayerSlot,

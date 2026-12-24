@@ -46,6 +46,21 @@ interface Entry {
   loadedAt: THREE.Vector3 | null;
   failed: boolean;
   hints: THREE.Vector3[];
+  structure: boolean;
+}
+
+// Some aggregate meshes are baked in world coordinates and have no placement
+// transform. Load likely streets, floors and walls before decorative detail;
+// their actual bounds become available after the first local export.
+function isStructure(resource: string): boolean {
+  return resource.includes("_agg_merge_") && !/backdrop|_prop|trim/i.test(resource) &&
+    /wall|floor|road|asphalt|building|roof|ground|street|pavement|concrete/i.test(resource);
+}
+
+function sourceHint(point: THREE.Vector3): THREE.Vector3 | null {
+  // Source uses FLT_MAX for a missing lighting origin.
+  return point.toArray().every((value) => Number.isFinite(value) && Math.abs(value) < 1_000_000)
+    ? point : null;
 }
 
 function disposeTree(root: THREE.Object3D): void {
@@ -247,11 +262,19 @@ export class DeadlockWorldScene {
         }
         this.entries = Array.from(grouped, ([resource, placements]) => ({
           resource, placements, bounds: null, group: null, loadedAt: null, failed: false,
+          structure: isStructure(resource),
           hints: placements.flatMap((model) => {
             const transforms = model.fragments?.map((fragment) => fragment.transform) ?? [model.transform];
+            // Identity transforms often accompany geometry baked into world space.
+            // In that case the lighting origin is a better hint than (0, 0, 0).
             const points = transforms.filter((t): t is SourceTransform => t !== null)
-              .map((t) => new THREE.Vector3(t[3], t[7], t[11]));
-            if (model.origin.length === 3) points.push(new THREE.Vector3(...model.origin as [number, number, number]));
+              .filter((t) => t[3] !== 0 || t[7] !== 0 || t[11] !== 0)
+              .map((t) => sourceHint(new THREE.Vector3(t[3], t[7], t[11])))
+              .filter((point): point is THREE.Vector3 => point !== null);
+            if (!points.length && model.origin.length === 3) {
+              const origin = sourceHint(new THREE.Vector3(...model.origin as [number, number, number]));
+              if (origin) points.push(origin);
+            }
             return points;
           }),
         }));
@@ -277,11 +300,15 @@ export class DeadlockWorldScene {
       if (entry.group || entry.failed) continue;
       const knownDistance = entry.bounds?.distanceToPoint(this.camera);
       if (knownDistance !== undefined && knownDistance > LOAD_DISTANCE) continue;
-      let distance = knownDistance ?? LOAD_DISTANCE * 4;
+      let distance = knownDistance ?? Infinity;
       if (knownDistance === undefined) {
         for (const hint of entry.hints) distance = Math.min(distance, hint.distanceTo(this.camera));
       }
-      if (distance < best) { best = distance; next = entry; }
+      // Unknown bounds on baked geometry must not starve the map's structure.
+      // Hints only order exports; actual mesh bounds still control retention.
+      const priority = knownDistance !== undefined ? distance
+        : Math.min(distance + 500, entry.structure ? 1500 : 9500);
+      if (priority < best) { best = priority; next = entry; }
     }
     if (!next) return;
     const selected = next;

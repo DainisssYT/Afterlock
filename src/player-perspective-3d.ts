@@ -203,7 +203,7 @@ export class PlayerPerspective3D {
     replayPath: string;
     mapName: string;
     mapTexture: HTMLCanvasElement | null;
-    camera: { x: number; y: number; z: number; yaw: number; pitch: number };
+    camera: { x: number; y: number; z: number; yaw: number; pitch: number; roll: number };
     cameraMode: SpectatorCameraMode;
     localSlot: number;
     players: Perspective3DPlayer[];
@@ -228,6 +228,7 @@ export class PlayerPerspective3D {
     const rig = this.cameraRig.resolve(eye, yaw, pitch, options.cameraMode, this.world.root);
     this.camera.position.copy(rig.position);
     this.camera.lookAt(rig.target);
+    this.camera.rotateZ(-options.camera.roll * Math.PI / 180);
     if (this.worldEnabled) {
       this.world.update(options.replayPath, this.camera.position);
     } else {

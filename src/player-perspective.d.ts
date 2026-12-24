@@ -26,6 +26,7 @@ export interface PerspectiveCamera {
   z: number;
   camera_pitch: number;
   camera_yaw: number;
+  camera_roll?: number | null;
 }
 export interface PerspectivePoint {
   x: number;
@@ -46,3 +47,4 @@ export function projectPerspectivePoint(
   viewport: PerspectiveViewport,
   fieldOfView?: number,
 ): { x: number; y: number; depth: number } | null;
+

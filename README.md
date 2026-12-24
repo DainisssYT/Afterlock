@@ -22,6 +22,8 @@ The spectator camera defaults to a reconstructed shoulder view with the selected
 hero visible. Use the camera button to switch to an eye view. The shoulder offset
 is shortened against loaded world geometry; it is an approximation of the game
 camera. Hero clips follow replay time so seeking is repeatable.
+The camera uses recorded roll when available. Midtown loading prioritizes likely
+street, floor and wall meshes when baked geometry has no placement hint.
 
 The spectator scene also loads local Deadlock models for identified crates, team troopers,
 guardians, walkers, patrons, the mid boss, urns and Sinners' Sacrifice vaults. It uses
