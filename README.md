@@ -99,3 +99,4 @@ npm run build
 - Source 2 Viewer is used as a locally downloaded conversion tool under the MIT license. Afterlock keeps its `THIRD_PARTY_NOTICES.txt` beside the cached converter; see [third-party notices](docs/THIRD_PARTY_NOTICES.md).
 
 Deadlock, including its character models, maps, textures and other game content, is Valve property. Afterlock is an unofficial fan project and is not affiliated with or endorsed by Valve. Afterlock does not claim ownership of Valve game assets; no extracted Valve models are bundled in this repository or installer. The local 3D viewer reads the user's own Steam game files, converts hero and Midtown world models into a cache on that PC, and does not upload those assets.
+
