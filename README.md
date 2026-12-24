@@ -24,6 +24,8 @@ is shortened against loaded world geometry; it is an approximation of the game
 camera. Hero clips follow replay time so seeking is repeatable.
 The camera uses recorded roll when available. Midtown loading prioritizes likely
 street, floor and wall meshes when baked geometry has no placement hint.
+Hero conversion includes alternate idle and movement clip names for models that
+do not use the primary names. Models without matching clips remain static.
 
 The spectator scene also loads local Deadlock models for identified crates, team troopers,
 guardians, walkers, patrons, the mid boss, urns and Sinners' Sacrifice vaults. It uses

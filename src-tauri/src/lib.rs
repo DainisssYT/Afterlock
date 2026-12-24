@@ -28,6 +28,7 @@ const VRF_CLI_RELEASE_URL: &str = "https://github.com/ValveResourceFormat/ValveR
 #[cfg(target_os = "windows")]
 const VRF_CLI_SHA256: &str = "baf2c34a5d6a7b8424a9f67444823871bdf585f3a3be8d1bd1c2e92974da41ba";
 const HERO_MODEL_PATHS: &str = include_str!("../hero-model-paths.json");
+const HERO_ANIMATION_FILTER: &str = "primary_stand_idle,primary_run_center,out_of_combat_stand_idle,out_of_combat_run_center,primary_idle_no_target,no_target_run_center,item_stand_idle,item_run_center";
 static LOCAL_MODEL_EXPORT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 const FIELD_SAMPLE_INTERVAL: u64 = 256;
@@ -869,9 +870,10 @@ async fn prepare_deadlock_hero_model(
             .map_err(|error| format!("Could not locate Afterlock's local model cache: {error}"))?
             .join("Afterlock");
         let cli = source2viewer_cli(&cache_root)?;
-        let output_root = cache_root.join("DeadlockModels");
+        // Earlier exports could succeed without matching any animation clips.
+        let output_root = cache_root.join("DeadlockModels/hero-animations-v2");
         let model = export_local_model(&cli, &game_root, &output_root, resource_path,
-            Some("primary_stand_idle,primary_run_center"))?;
+            Some(HERO_ANIMATION_FILTER))?;
         model.to_str()
             .map(str::to_string)
             .ok_or_else(|| "The exported model path is not valid UTF-8.".to_string())

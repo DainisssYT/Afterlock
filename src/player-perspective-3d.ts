@@ -42,6 +42,14 @@ function yawDegrees(value: number | null): number {
   return Number.isFinite(value) ? (value as number) * Math.PI / 180 : 0;
 }
 
+function heroClip(clips: THREE.AnimationClip[], names: string[]): THREE.AnimationClip | null {
+  for (const name of names) {
+    const clip = clips.find((candidate) => candidate.name.split("/").pop()?.toLowerCase() === name);
+    if (clip) return clip;
+  }
+  return null;
+}
+
 export class PlayerPerspective3D {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(74, 1, 1, 48_000);
@@ -55,6 +63,7 @@ export class PlayerPerspective3D {
   private readonly markerMeshes: Array<THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>> = [];
   private readonly modelPromises = new Map<number, Promise<ModelAsset>>();
   private readonly readyHeroModels = new Set<number>();
+  private readonly staticHeroModels = new Set<number>();
   private readonly characterActors = new Map<number, CharacterActor>();
   private readonly pendingCharacters = new Map<number, number>();
   private readonly cameraRig = new SpectatorCameraRig();
@@ -84,8 +93,10 @@ export class PlayerPerspective3D {
 
   get status(): string {
     if (this.loadFailure) return this.loadFailure;
-    if (this.worldEnabled) return this.world.status;
-    if (this.readyHeroModels.size > 0) return "Deadlock hero models loaded from this PC";
+    if (this.worldEnabled) return this.world.status +
+      (this.staticHeroModels.size ? " · some hero clips unavailable" : "");
+    if (this.readyHeroModels.size > 0) return "Deadlock hero models loaded from this PC" +
+      (this.staticHeroModels.size ? " · some hero clips unavailable" : "");
     if (this.modelPromises.size > 0) return "Downloading converter and preparing Deadlock hero models";
     return "3D camera ready · waiting for visible players";
   }
@@ -137,8 +148,9 @@ export class PlayerPerspective3D {
       model.add(clone(asset.scene));
       root.add(model);
       const mixer = new THREE.AnimationMixer(root);
-      const idleClip = asset.animations.find((clip) => /stand_idle|idle/i.test(clip.name));
-      const runClip = asset.animations.find((clip) => /run_center|run/i.test(clip.name));
+      const idleClip = heroClip(asset.animations, ["primary_stand_idle", "out_of_combat_stand_idle", "primary_idle_no_target", "item_stand_idle"]);
+      const runClip = heroClip(asset.animations, ["primary_run_center", "out_of_combat_run_center", "no_target_run_center", "item_run_center"]);
+      if (!idleClip || !runClip) this.staticHeroModels.add(heroId);
       const idle = idleClip ? mixer.clipAction(idleClip) : null;
       const run = runClip ? mixer.clipAction(runClip) : null;
       const current = idle ?? run;
@@ -161,6 +173,7 @@ export class PlayerPerspective3D {
     this.pendingCharacters.clear();
     this.modelPromises.clear();
     this.readyHeroModels.clear();
+    this.staticHeroModels.clear();
     this.loadFailure = "";
   }
 
