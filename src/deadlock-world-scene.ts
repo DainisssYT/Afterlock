@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { GLTFLoader, type GLTF } from "three/addons/loaders/GLTFLoader.js";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { parseDeadlockWorldIndex, type SourceTransform, type WorldModel } from "./deadlock-world-index.js";
+import { markShadowMeshes } from "./spectator-lighting.js";
 
 const UNITS_PER_METER = 1 / 0.0254; // Source 2 Viewer exports glTF in meters.
 const GLTF_TO_SOURCE = new THREE.Matrix4().set(
@@ -47,6 +48,18 @@ interface Entry {
   failed: boolean;
   hints: THREE.Vector3[];
   structure: boolean;
+}
+
+interface WorldIndexData {
+  source: string;
+  bounds: Record<string, number[]>;
+}
+
+function cachedBounds(values: number[] | undefined): THREE.Box3 | null {
+  if (!values || values.length !== 6 || !values.every(Number.isFinite) ||
+      values.slice(0, 3).some((value, axis) => value > values[axis + 3])) return null;
+  return new THREE.Box3(new THREE.Vector3(...values.slice(0, 3) as [number, number, number]),
+    new THREE.Vector3(...values.slice(3, 6) as [number, number, number]));
 }
 
 // Some aggregate meshes are baked in world coordinates and have no placement
@@ -229,6 +242,7 @@ function makeGroup(asset: GLTF, placements: WorldModel[], camera: THREE.Vector3)
       mesh.matrixAutoUpdate = false;
       mesh.matrix.copy(matrices[0]);
     }
+    markShadowMeshes(mesh);
     group.add(mesh);
   };
   for (const model of placements) {
@@ -261,6 +275,8 @@ export class DeadlockWorldScene {
   private indexReady = false;
   private failure = "";
   private camera = new THREE.Vector3();
+  private readonly viewDirection = new THREE.Vector3(1, 0, 0);
+  private readonly toHint = new THREE.Vector3();
 
   constructor(private readonly changed: () => void) {}
 
@@ -275,13 +291,14 @@ export class DeadlockWorldScene {
 
   get hasGeometry(): boolean { return this.root.children.length > 0; }
 
-  update(path: string, position: THREE.Vector3): void {
+  update(path: string, position: THREE.Vector3, direction: THREE.Vector3): void {
     this.camera.copy(position);
+    if (direction.lengthSq() > 0) this.viewDirection.copy(direction).normalize();
     if (path !== this.path) {
       this.reset();
       this.path = path;
       const generation = this.generation;
-      void invoke<string>("prepare_deadlock_world_index", { replayPath: path }).then((source) => {
+      void invoke<WorldIndexData>("prepare_deadlock_world_index", { replayPath: path }).then(({ source, bounds }) => {
         if (generation !== this.generation) return;
         const grouped = new Map<string, WorldModel[]>();
         for (const model of parseDeadlockWorldIndex(source)) {
@@ -290,7 +307,7 @@ export class DeadlockWorldScene {
           grouped.set(model.resource, list);
         }
         this.entries = Array.from(grouped, ([resource, placements]) => ({
-          resource, placements, bounds: null, group: null, loadedAt: null, failed: false,
+          resource, placements, bounds: cachedBounds(bounds[resource]), group: null, loadedAt: null, failed: false,
           structure: isStructure(resource),
           hints: placements.flatMap((model) => {
             const transforms = model.fragments?.map((fragment) => fragment.transform) ?? [model.transform];
@@ -329,12 +346,26 @@ export class DeadlockWorldScene {
       const knownDistance = entry.bounds?.distanceToPoint(this.camera);
       if (knownDistance !== undefined && knownDistance > LOAD_DISTANCE) continue;
       let distance = knownDistance ?? Infinity;
+      let viewPenalty = 0;
+      if (entry.bounds) {
+        // Penalize only boxes wholly behind the camera. Large baked meshes
+        // often span both sides, so their centres are not a useful proxy.
+        const { min, max } = entry.bounds;
+        const d = this.viewDirection;
+        const furthest = this.toHint.set(d.x >= 0 ? max.x : min.x, d.y >= 0 ? max.y : min.y,
+          d.z >= 0 ? max.z : min.z).sub(this.camera).dot(d);
+        if (furthest < -256) viewPenalty = 2500;
+      }
       if (knownDistance === undefined) {
-        for (const hint of entry.hints) distance = Math.min(distance, hint.distanceTo(this.camera));
+        for (const hint of entry.hints) {
+          this.toHint.subVectors(hint, this.camera);
+          const behind = this.toHint.dot(this.viewDirection) < -256 ? 2500 : 0;
+          distance = Math.min(distance, this.toHint.length() + behind);
+        }
       }
       // Unknown bounds on baked geometry must not starve the map's structure.
       // Hints only order exports; actual mesh bounds still control retention.
-      const priority = knownDistance !== undefined ? distance
+      const priority = knownDistance !== undefined ? distance + viewPenalty
         : Math.min(distance + 500, entry.structure ? 1500 : 9500);
       if (Number.isFinite(priority)) candidates.push({ entry, priority });
     }
@@ -372,6 +403,12 @@ export class DeadlockWorldScene {
           tightenBounds(asset);
           const { group, bounds } = makeGroup(asset, entry.placements, this.camera);
           releaseSource(asset, group);
+          if (!entry.bounds && !bounds.isEmpty()) {
+            void invoke("remember_deadlock_world_bounds", {
+              replayPath: path, resource: entry.resource,
+              bounds: [...bounds.min.toArray(), ...bounds.max.toArray()],
+            }).catch(() => undefined);
+          }
           entry.bounds = bounds;
           if (!bounds.isEmpty() && bounds.distanceToPoint(this.camera) <= LOAD_DISTANCE + CELL_MARGIN) {
             entry.group = group;

@@ -27,6 +27,12 @@ street, floor and wall meshes when baked geometry has no placement hint.
 After the first geometry appears, the viewer converts up to four local world
 resources per batch. Repeated placements share an instanced draw where possible;
 mirrored placements remain separate to preserve face orientation.
+The replay header name `start` is treated as Midtown, matching the map artwork
+loader. Other map names do not automatically load the Midtown world.
+World bounds are cached with the local game revision so later sessions can
+skip loading distant resources until the spectator approaches them.
+The spectator uses a moving region of directional shadows for loaded scenery
+and actors. Lighting is an approximation of the game; baked lighting is not reproduced.
 Hero conversion includes alternate idle and movement clip names for models that
 do not use the primary names. Models without matching clips remain static.
 When directional clips are available, movement relative to the replayed facing
@@ -45,6 +51,9 @@ guardians, walkers, patrons, the mid boss, urns and Sinners' Sacrifice vaults. I
 replay positions and estimated movement direction for NPCs, with idle and movement
 clips where available. Unmapped objects and last-seen entities remain markers.
 Exact NPC variants, orientation and first-person view models still need validation.
+For moving NPCs, the viewer estimates facing from the sampled path and retains
+the last heading while stationary. This estimate follows replay time when seeking;
+it cannot determine where an idle NPC is looking before it has moved.
 
 - Stage 0 implementation and remaining validation: docs/STAGE_0_REPLAY_PREFLIGHT.md
 - Findings from the supplied test replay: docs/STAGE_0_REPLAY_FINDINGS.md

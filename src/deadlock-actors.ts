@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { markShadowMeshes } from "./spectator-lighting.js";
 import { clone } from "three/addons/utils/SkeletonUtils.js";
 import { invoke } from "@tauri-apps/api/core";
 import { gltfToSourceMatrix, loadLocalGlb } from "./deadlock-world-scene.js";
@@ -63,6 +64,7 @@ export class DeadlockActors {
     if (kind === "wooden_crate" || kind === "crate") basis.matrix.scale(new THREE.Vector3(0.8, 0.8, 0.8));
     if (kind === "walker") basis.matrix.scale(new THREE.Vector3(0.85, 0.85, 0.85));
     const model = clone(asset.scene);
+    markShadowMeshes(model);
     model.traverse((object) => {
       // Fracture and damaged-head variants are exported alongside the intact model.
       if (object instanceof THREE.Mesh && /fractured|physics|head_health_(mid|low)/i.test(object.name + " " + object.geometry.name)) {

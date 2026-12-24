@@ -19,6 +19,7 @@ export interface ReplayMapObject {
   is_stale: boolean;
   health: number | null;
   max_health: number | null;
+  yaw_radians?: number | null;
 }
 export interface TimedMapObjectSnapshot extends TimedReplaySnapshot {
   objects: readonly ReplayMapObject[];
@@ -27,6 +28,7 @@ export function interpolateMapObjects(
   snapshots: readonly TimedMapObjectSnapshot[],
   timeSeconds: number,
 ): ReplayMapObject[];
+export function annotateMapObjectFacing(snapshots: TimedMapObjectSnapshot[]): void;
 
 
 export interface StaticMapMarker {
@@ -135,3 +137,4 @@ export function abilityEventsVisibleAtTime(
   events: readonly ReplayAbilityEvent[],
   timeSeconds: number,
 ): VisibleReplayAbilityEvent[];
+

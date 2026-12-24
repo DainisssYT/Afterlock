@@ -9,7 +9,7 @@ import infoIcon from "../assets/icons/tabler/info-circle.svg?url";
 import routeIcon from "../assets/icons/tabler/route.svg?url";
 import { fitImageContain, getMapRenderPixelRatio, projectWorldPosition, worldToMapFraction } from "./map-geometry.js";
 import { buildMapEndpointUrl, getTrustedMapImageUrl, isCurrentMapLoad } from "./map-assets.js";
-import { abilityEventsVisibleAtTime, advanceReplayTime, clearReplayInterpolationCache, estimateElevationBaseline, filterPlausibleDeathEvents, findSnapshotIndexAtOrBefore, getCampTimersAtTime, indexStaticMapMarkerRemovals, interpolateMapObjects, interpolatePlayerPositions, projectilesVisibleAtTime, scaleForElevation } from "./replay-playback.js";
+import { abilityEventsVisibleAtTime, advanceReplayTime, annotateMapObjectFacing, clearReplayInterpolationCache, estimateElevationBaseline, filterPlausibleDeathEvents, findSnapshotIndexAtOrBefore, getCampTimersAtTime, indexStaticMapMarkerRemovals, interpolateMapObjects, interpolatePlayerPositions, projectilesVisibleAtTime, scaleForElevation } from "./replay-playback.js";
 import { createPerspectiveProjector, interpolatePlayerPerspective, type PerspectiveProjector } from "./player-perspective.js";
 import { PlayerPerspective3D, type Perspective3DMarker, type Perspective3DPlayer } from "./player-perspective-3d.js";
 
@@ -74,6 +74,7 @@ interface MapObjectSample {
   z: number;
   health: number | null;
   max_health: number | null;
+  yaw_radians?: number | null;
 }
 
 interface NeutralCampTimerSample {
@@ -677,6 +678,7 @@ async function waitForReplaySampleBatches(
     currentMapObjectSnapshots = [];
     throw new Error("The replay inspector's sample counts did not match the streamed timeline data.");
   }
+  annotateMapObjectFacing(currentMapObjectSnapshots);
 }
 
 function addTableRows(
@@ -2310,8 +2312,8 @@ function renderPlayerPerspective(timeSeconds: number): void {
     if (!isMapLayerEnabled(object.kind)) continue;
     const id = `${object.entity_index}:${object.entity_serial}`;
     const previous = previousObjects.get(id);
-    const dx = previous ? object.x - previous.x : 0;
-    const dy = previous ? object.y - previous.y : 0;
+    const dx = previous && !previous.is_stale ? object.x - previous.x : 0;
+    const dy = previous && !previous.is_stale ? object.y - previous.y : 0;
     const distance = Math.hypot(dx, dy);
     const displayKind = getDisplayedMapObjectKind(object);
     actors.push({
@@ -2329,8 +2331,8 @@ function renderPlayerPerspective(timeSeconds: number): void {
       z: object.z,
       colour: perspectiveMarkerColour(displayKind, object.team_num),
       team: object.team_num,
-      yaw: distance > 0.5 ? Math.atan2(dy, dx) : null,
-      speed: distance / Math.max(0.001, timeSeconds - previousObjectTime),
+      yaw: object.yaw_radians ?? null,
+      speed: distance > 1000 ? 0 : distance / Math.max(0.001, timeSeconds - previousObjectTime),
       stale: object.is_stale,
       health: object.health,
       maxHealth: object.max_health,

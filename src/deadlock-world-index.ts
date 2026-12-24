@@ -16,6 +16,14 @@ export interface WorldModel {
   drawCallCount?: number;
 }
 
+// Deadlock replays may identify the level as "start". The map artwork loader
+// already treats that bootstrap name as the current Midtown map.
+export function isMidtownReplayMap(name: string): boolean {
+  const level = name.trim().replace(/\\/g, "/").split("/").pop()?.toLowerCase()
+    .replace(/\.(?:vpk|vmap|bsp)$/, "");
+  return level === "start" || level === "dl_midtown" || level === "midtown";
+}
+
 const numbers = (value: string): number[] =>
   (value.match(/-?\d+(?:\.\d+)?(?:e[+-]?\d+)?/gi) ?? []).map(Number);
 

@@ -907,8 +907,47 @@ fn world_cache(app: &tauri::AppHandle, replay_path: &str) -> Result<(PathBuf, Pa
     Ok((game_root, world))
 }
 
+#[derive(Serialize, serde::Deserialize)]
+struct WorldBoundsRecord {
+    resource: String,
+    bounds: [f64; 6],
+}
+
+#[derive(Serialize)]
+struct WorldIndexData {
+    source: String,
+    bounds: HashMap<String, [f64; 6]>,
+}
+
+fn world_bounds_path(world: &Path, resource: &str) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    resource.hash(&mut hash);
+    world.join("bounds-v1").join(format!("{:016x}.json", hash.finish()))
+}
+
+fn valid_world_bounds(bounds: &[f64; 6]) -> bool {
+    bounds.iter().all(|value| value.is_finite()) &&
+        (0..3).all(|axis| bounds[axis] <= bounds[axis + 3])
+}
+
 #[tauri::command]
-async fn prepare_deadlock_world_index(app: tauri::AppHandle, replay_path: String) -> Result<String, String> {
+async fn remember_deadlock_world_bounds(app: tauri::AppHandle, replay_path: String, resource: String, bounds: [f64; 6]) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !valid_world_bounds(&bounds) { return Err("Invalid world bounds.".into()); }
+        let (_, world) = world_cache(&app, &replay_path)?;
+        let path = world_bounds_path(&world, &resource);
+        let directory = path.parent().ok_or("Missing world bounds directory.")?;
+        std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+        let mut file = NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
+        serde_json::to_writer(&mut file, &WorldBoundsRecord { resource, bounds }).map_err(|error| error.to_string())?;
+        file.persist(path).map_err(|error| error.to_string())?;
+        Ok(())
+    }).await.map_err(|error| format!("World bounds worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn prepare_deadlock_world_index(app: tauri::AppHandle, replay_path: String) -> Result<WorldIndexData, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _lock = LOCAL_MODEL_EXPORT_LOCK.get_or_init(|| Mutex::new(())).lock()
             .map_err(|error| format!("Could not lock the local world cache: {error}"))?;
@@ -926,7 +965,20 @@ async fn prepare_deadlock_world_index(app: tauri::AppHandle, replay_path: String
                 return Err("Source 2 Viewer could not read the local Midtown world index.".into());
             }
         }
-        std::fs::read_to_string(index).map_err(|error| format!("Could not read the Midtown world index: {error}"))
+        let source = std::fs::read_to_string(index).map_err(|error| format!("Could not read the Midtown world index: {error}"))?;
+        let mut bounds = HashMap::new();
+        if let Ok(files) = std::fs::read_dir(world.join("bounds-v1")) {
+            for file in files.flatten() {
+                if let Ok(bytes) = std::fs::read(file.path()) {
+                    if let Ok(record) = serde_json::from_slice::<WorldBoundsRecord>(&bytes) {
+                        if valid_world_bounds(&record.bounds) {
+                            bounds.insert(record.resource, record.bounds);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(WorldIndexData { source, bounds })
     }).await.map_err(|error| format!("World index worker failed: {error}"))?
 }
 
@@ -2214,6 +2266,7 @@ pub fn run() {
             open_external_url,
             prepare_deadlock_hero_model,
             prepare_deadlock_world_index,
+            remember_deadlock_world_bounds,
             prepare_deadlock_world_model,
             prepare_deadlock_world_models,
             prepare_deadlock_spectator_actor

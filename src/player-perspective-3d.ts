@@ -5,6 +5,8 @@ import { DeadlockWorldScene, gltfToSourceMatrix, loadLocalGlb } from "./deadlock
 import { DeadlockActors, type SpectatorMarker } from "./deadlock-actors.js";
 import { SpectatorCameraRig, type SpectatorCameraMode } from "./spectator-camera.js";
 import { estimateHeroEyeHeight, HeroViewArms } from "./hero-view-arms.js";
+import { markShadowMeshes, SpectatorSun } from "./spectator-lighting.js";
+import { isMidtownReplayMap } from "./deadlock-world-index.js";
 
 export interface Perspective3DPlayer {
   slot: number;
@@ -68,6 +70,7 @@ export class PlayerPerspective3D {
   private readonly eyeScene = new THREE.Scene();
   private readonly eyeCamera = new THREE.PerspectiveCamera(74, 1, 1, 48_000);
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly sun: SpectatorSun;
   private readonly onModelReady: () => void;
   private readonly world: DeadlockWorldScene;
   private readonly actors: DeadlockActors;
@@ -96,20 +99,19 @@ export class PlayerPerspective3D {
 
   constructor(canvas: HTMLCanvasElement, onModelReady: () => void) {
     this.onModelReady = onModelReady;
-    this.world = new DeadlockWorldScene(onModelReady);
-    this.actors = new DeadlockActors(onModelReady);
+    const changed = () => { this.sun.invalidate(); onModelReady(); };
+    this.world = new DeadlockWorldScene(changed);
+    this.actors = new DeadlockActors(changed);
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
     this.renderer.setPixelRatio(1);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.setClearColor("#101922", 1);
     this.camera.up.set(0, 0, 1);
     this.scene.add(new THREE.AmbientLight(0xffffff, 2.0));
-    const keyLight = new THREE.DirectionalLight(0xffffff, 2.5);
-    keyLight.position.set(-500, -1200, 2600);
-    this.scene.add(keyLight);
+    this.sun = new SpectatorSun(this.scene, this.renderer);
     this.eyeScene.add(new THREE.AmbientLight(0xffffff, 2.0));
     const eyeLight = new THREE.DirectionalLight(0xffffff, 2.5);
-    eyeLight.position.copy(keyLight.position);
+    eyeLight.position.set(-500, -1200, 2600);
     this.eyeScene.add(eyeLight);
     this.scene.add(this.world.root, this.actors.root, this.playerLayer, this.markerLayer);
   }
@@ -176,7 +178,9 @@ export class PlayerPerspective3D {
       const model = new THREE.Group();
       model.matrixAutoUpdate = false;
       model.matrix.copy(gltfToSourceMatrix());
-      model.add(clone(asset.scene));
+      const character = clone(asset.scene);
+      markShadowMeshes(character);
+      model.add(character);
       root.add(model);
       const mixer = new THREE.AnimationMixer(root);
       const idleClip = heroClip(asset.animations, HERO_IDLE_CLIPS);
@@ -196,6 +200,7 @@ export class PlayerPerspective3D {
       this.characterActors.set(player.slot, {
         heroId, root, mixer, idle, runs, current,
       });
+      this.sun.invalidate();
       this.onModelReady();
     }).catch(() => {
       // Avoid retrying a failed conversion on every playback frame.
@@ -301,9 +306,11 @@ export class PlayerPerspective3D {
     this.camera.updateProjectionMatrix();
     const yaw = yawDegrees(options.camera.yaw);
     const pitch = options.camera.pitch * Math.PI / 180;
-    this.eyeMode = options.cameraMode === "eye";
+    const eyeMode = options.cameraMode === "eye";
+    if (eyeMode !== this.eyeMode) this.sun.invalidate();
+    this.eyeMode = eyeMode;
     if (this.eyeMode) this.ensureEyeArms(options.localHeroId);
-    this.worldEnabled = /midtown/i.test(options.mapName) && !!options.replayPath;
+    this.worldEnabled = isMidtownReplayMap(options.mapName) && !!options.replayPath;
     if (!options.camera.heightRecorded && options.localHeroId !== null) {
       void this.getModel(options.localHeroId).catch(() => undefined);
     }
@@ -316,7 +323,7 @@ export class PlayerPerspective3D {
     this.camera.lookAt(rig.target);
     this.camera.rotateZ(-options.camera.roll * Math.PI / 180);
     if (this.worldEnabled) {
-      this.world.update(options.replayPath, this.camera.position);
+      this.world.update(options.replayPath, this.camera.position, rig.target.clone().sub(rig.position));
     } else {
       this.world.reset();
     }
@@ -386,6 +393,7 @@ export class PlayerPerspective3D {
       actor.root.visible = visibleSlots.has(slot);
     }
 
+    this.sun.update(eye, options.timeSeconds);
     this.renderer.render(this.scene, this.camera);
     if (this.eyeMode && this.eyeArms) {
       this.eyeArms.update(yaw, pitch, options.camera.roll * Math.PI / 180, options.timeSeconds);
@@ -407,6 +415,7 @@ export class PlayerPerspective3D {
     this.world.reset();
     this.actors.reset();
     this.renderer.dispose();
+    this.sun.dispose();
     this.mapTexture?.dispose();
     this.mapPlane?.geometry.dispose();
     this.mapPlane?.material.dispose();
