@@ -2264,12 +2264,16 @@ function renderPlayerPerspective(timeSeconds: number): void {
   drawPerspectiveGround(context, camera, viewport, projectPoint);
 
   const actors: Array<{
+    id: string;
     kind: string;
     label: string;
     x: number;
     y: number;
     z: number;
     colour: string;
+    team: number | null;
+    yaw: number | null;
+    speed: number;
     stale?: boolean;
     health?: number | null;
     maxHealth?: number | null;
@@ -2279,22 +2283,37 @@ function renderPlayerPerspective(timeSeconds: number): void {
   for (const player of players) {
     if (player.slot === selectedPlayerSlot || !hasWorldPosition(player)) continue;
     actors.push({
+      id: `player:${player.slot}`,
       kind: "player",
       label: "P" + (player.slot + 1),
       x: player.x as number,
       y: player.y as number,
       z: Number.isFinite(player.z) ? player.z as number : sample.z ?? 0,
       colour: PLAYER_COLOURS[player.slot % PLAYER_COLOURS.length],
+      team: player.team_num,
+      yaw: player.camera_yaw,
+      speed: 0,
       stale: player.is_stale,
       health: player.health,
       maxHealth: player.max_health,
     });
   }
 
-  for (const object of getMapObjectsAtTime(timeSeconds)) {
+  const previousObjectTime = Math.max(0, timeSeconds - 0.15);
+  const previousObjects = new Map(getMapObjectsAtTime(previousObjectTime)
+    .map((object) => [`${object.entity_index}:${object.entity_serial}`, object]));
+  const liveObjects = getMapObjectsAtTime(timeSeconds);
+  for (const object of liveObjects) {
     if (!isMapLayerEnabled(object.kind)) continue;
+    const id = `${object.entity_index}:${object.entity_serial}`;
+    const previous = previousObjects.get(id);
+    const dx = previous ? object.x - previous.x : 0;
+    const dy = previous ? object.y - previous.y : 0;
+    const distance = Math.hypot(dx, dy);
+    const displayKind = getDisplayedMapObjectKind(object);
     actors.push({
-      kind: object.kind,
+      id: `entity:${id}`,
+      kind: displayKind,
       label: object.kind === "trooper" ? "TROOPER"
         : object.kind === "neutral" ? "NEUTRAL"
         : object.kind === "guardian" ? "GUARDIAN"
@@ -2305,7 +2324,10 @@ function renderPlayerPerspective(timeSeconds: number): void {
       x: object.x,
       y: object.y,
       z: object.z,
-      colour: perspectiveMarkerColour(object.kind, object.team_num),
+      colour: perspectiveMarkerColour(displayKind, object.team_num),
+      team: object.team_num,
+      yaw: distance > 0.5 ? Math.atan2(dy, dx) : null,
+      speed: distance / Math.max(0.001, timeSeconds - previousObjectTime),
       stale: object.is_stale,
       health: object.health,
       maxHealth: object.max_health,
@@ -2315,25 +2337,40 @@ function renderPlayerPerspective(timeSeconds: number): void {
   const staticMarkers = getVisibleStaticMapMarkers(timeSeconds);
   for (const marker of staticMarkers) {
     if (!isMapLayerEnabled(marker.kind)) continue;
+    if (["wooden_crate", "metal_crate", "crate", "breakable", "golden_statue", "sinners_sacrifice"].includes(marker.kind)) continue;
+    // Replay entities take precedence over a fixed map marker at the same spot.
+    if (liveObjects.some((object) => object.kind === marker.kind &&
+        Math.hypot(object.x - marker.x, object.y - marker.y) < 256)) continue;
     actors.push({
+      id: `static:${marker.kind}:${marker.x}:${marker.y}:${marker.z}`,
       kind: marker.kind,
       label: marker.label ?? marker.kind.replaceAll("_", " ").toUpperCase(),
       x: marker.x,
       y: marker.y,
       z: marker.z,
       colour: perspectiveMarkerColour(marker.kind, marker.team),
+      team: marker.team,
+      yaw: null,
+      speed: 0,
     });
   }
 
   for (const objective of currentStaticObjectiveMarkers) {
     if (!mapLayerVisibility.objectives) continue;
+    const x = objective.x * deadlockMapRadius * 2 - deadlockMapRadius;
+    const y = deadlockMapRadius - objective.y * deadlockMapRadius * 2;
+    if (liveObjects.some((object) => object.kind === objective.kind && Math.hypot(object.x - x, object.y - y) < 256)) continue;
     actors.push({
+      id: `objective:${objective.kind}:${objective.x}:${objective.y}`,
       kind: objective.kind,
       label: objective.kind.replaceAll("_", " ").toUpperCase(),
-      x: objective.x * deadlockMapRadius * 2 - deadlockMapRadius,
-      y: deadlockMapRadius - objective.y * deadlockMapRadius * 2,
+      x,
+      y,
       z: Number.isFinite(sample.z) ? sample.z as number : 0,
       colour: getMapTeamColour(objective.team),
+      team: objective.team,
+      yaw: null,
+      speed: 0,
     });
   }
 
@@ -2435,7 +2472,11 @@ function renderPlayerPerspective(timeSeconds: number): void {
     const markers3d: Perspective3DMarker[] = actors
       .filter((actor) => actor.kind !== "player")
       .map((actor) => ({
+        id: actor.id,
         kind: actor.kind,
+        team: actor.team,
+        yaw: actor.yaw,
+        speed: actor.speed,
         x: actor.x,
         y: actor.y,
         z: actor.z,
@@ -2461,6 +2502,7 @@ function renderPlayerPerspective(timeSeconds: number): void {
         localHeroId: sample.hero_id,
         players: players3d,
         markers: markers3d,
+        timeSeconds,
         floorZ: replayElevationBaselineZ ?? (sample.z ?? 0),
       });
       perspective3dStatus = playerPerspective3d.status;

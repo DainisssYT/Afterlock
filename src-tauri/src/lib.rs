@@ -795,11 +795,12 @@ fn source2viewer_cli(_cache_root: &Path) -> Result<PathBuf, String> {
     Err("Local Deadlock model conversion is currently supported on Windows x64 only.".to_string())
 }
 
-fn export_hero_model(
+fn export_local_model(
     cli: &Path,
     game_root: &Path,
     output_root: &Path,
     resource_path: &str,
+    animations: Option<&str>,
 ) -> Result<PathBuf, String> {
     let output_path = output_root.join(resource_path).with_extension("glb");
     if output_path.is_file() && std::fs::metadata(&output_path).map(|meta| meta.len() > 4096).unwrap_or(false) {
@@ -809,7 +810,7 @@ fn export_hero_model(
         .map_err(|error| format!("Could not prepare the local model cache: {error}"))?;
 
     let pak = game_root.join("pak01_dir.vpk");
-    let run_export = |with_animations: bool| {
+    let run_export = |animation_filter: Option<&str>| {
         let mut command = Command::new(cli);
         command
             .arg("-i").arg(&pak)
@@ -818,28 +819,28 @@ fn export_hero_model(
             .arg("--gltf_export_format").arg("glb")
             .arg("--gltf_export_materials")
             .arg("--gltf_textures_adapt");
-        if with_animations {
-            command.arg("--gltf_animation_list").arg("primary_stand_idle,primary_run_center");
+        if let Some(filter) = animation_filter {
+            command.arg("--gltf_animation_list").arg(filter);
         }
         command.output()
     };
-    let first_attempt = run_export(true)
+    let first_attempt = run_export(animations)
         .map_err(|error| format!("Could not start Source 2 Viewer: {error}"))?;
     if !first_attempt.status.success() {
-        let retry = run_export(false)
+        let retry = run_export(None)
             .map_err(|error| format!("Could not start Source 2 Viewer: {error}"))?;
         if !retry.status.success() {
             let output = String::from_utf8_lossy(&retry.stderr);
             let message = output.lines().rev().take(6).collect::<Vec<_>>().join(" ");
             return Err(if message.is_empty() {
-                "Source 2 Viewer could not export this hero model from the installed Deadlock files.".to_string()
+                "Source 2 Viewer could not export this model from the installed Deadlock files.".to_string()
             } else {
-                format!("Source 2 Viewer could not export this hero model: {message}")
+                format!("Source 2 Viewer could not export this model: {message}")
             });
         }
     }
     if !output_path.is_file() {
-        return Err("Source 2 Viewer finished without writing the hero GLB file.".to_string());
+        return Err("Source 2 Viewer finished without writing the model GLB file.".to_string());
     }
     Ok(output_path)
 }
@@ -869,7 +870,8 @@ async fn prepare_deadlock_hero_model(
             .join("Afterlock");
         let cli = source2viewer_cli(&cache_root)?;
         let output_root = cache_root.join("DeadlockModels");
-        let model = export_hero_model(&cli, &game_root, &output_root, resource_path)?;
+        let model = export_local_model(&cli, &game_root, &output_root, resource_path,
+            Some("primary_stand_idle,primary_run_center"))?;
         model.to_str()
             .map(str::to_string)
             .ok_or_else(|| "The exported model path is not valid UTF-8.".to_string())
@@ -950,6 +952,45 @@ async fn prepare_deadlock_world_model(app: tauri::AppHandle, replay_path: String
         }
         model.to_str().map(str::to_string).ok_or_else(|| "Invalid world cache path.".into())
     }).await.map_err(|error| format!("World model worker failed: {error}"))?
+}
+
+// Model names follow the installed game's item and NPC definitions. Only known
+// kinds are mapped; unrecognized replay entities retain their marker.
+fn spectator_actor_resource(kind: &str, team: Option<i64>) -> Option<(&'static str, bool)> {
+    let resource = match (kind, team) {
+        ("wooden_crate" | "crate", _) => ("models/items/item_crate.vmdl_c", false),
+        ("metal_crate", _) => ("models/items/item_crate_tough_2.vmdl_c", false),
+        ("trooper", Some(2)) => ("models/npc_units/troopers/amber_trooper_01/amber_trooper_01.vmdl_c", true),
+        ("trooper", Some(3)) => ("models/npc_units/troopers/sapphire_trooper_01/sapphire_trooper_01.vmdl_c", true),
+        ("guardian" | "base_guardian", _) => ("models/npc/boss_tier_01_brazier_guardian/boss_tier_01_brazier_guardian.vmdl_c", true),
+        ("walker", _) => ("models/npc/boss_tier_02_sun_walker_v2/boss_tier_02_sun_walker.vmdl_c", true),
+        ("patron", Some(2)) => ("models/npc/patron_amber/patron_amber.vmdl_c", true),
+        ("patron", Some(3)) => ("models/npc/patron_sapphire/patron_sapphire.vmdl_c", true),
+        ("mid_boss", _) => ("models/npc/midboss/midboss.vmdl_c", true),
+        ("urn", _) => ("models/props_gameplay/idol_urn/idol_urn.vmdl_c", false),
+        ("sinners_sacrifice", _) => ("models/props_gameplay/sinners_sacrifice_vault/sinners_sacrifice.vmdl_c", false),
+        _ => return None,
+    };
+    Some(resource)
+}
+
+#[tauri::command]
+async fn prepare_deadlock_spectator_actor(
+    app: tauri::AppHandle, replay_path: String, kind: String, team: Option<i64>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (resource, animated) = spectator_actor_resource(&kind, team)
+            .ok_or_else(|| "No local model is mapped for this replay object.".to_string())?;
+        let _lock = LOCAL_MODEL_EXPORT_LOCK.get_or_init(|| Mutex::new(())).lock()
+            .map_err(|error| format!("Could not lock the local actor cache: {error}"))?;
+        let (game, world) = world_cache(&app, &replay_path)?;
+        let cache = app.path().app_cache_dir().map_err(|error| error.to_string())?.join("Afterlock");
+        let cli = source2viewer_cli(&cache)?;
+        let filter = "primary_idle_no_target,no_target_run_center,primary_stand_idle,primary_run_center,boss_tier1_stand_idle,shielded_idle,unshielded_idle,walk_center,idle,run";
+        let model = export_local_model(&cli, &game, &world.join("actors"), resource,
+            if animated { Some(filter) } else { None })?;
+        model.to_str().map(str::to_string).ok_or_else(|| "Invalid actor cache path.".into())
+    }).await.map_err(|error| format!("Spectator actor worker failed: {error}"))?
 }
 
 fn is_relevant_class(class_name: &str) -> bool {
@@ -2128,7 +2169,8 @@ pub fn run() {
             open_external_url,
             prepare_deadlock_hero_model,
             prepare_deadlock_world_index,
-            prepare_deadlock_world_model
+            prepare_deadlock_world_model,
+            prepare_deadlock_spectator_actor
         ])
         .run(tauri::generate_context!())
         .expect("error while running Afterlock");

@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { clone } from "three/addons/utils/SkeletonUtils.js";
 import { invoke } from "@tauri-apps/api/core";
 import { DeadlockWorldScene, gltfToSourceMatrix, loadLocalGlb } from "./deadlock-world-scene.js";
+import { DeadlockActors, type SpectatorMarker } from "./deadlock-actors.js";
 
 export interface Perspective3DPlayer {
   slot: number;
@@ -16,13 +17,8 @@ export interface Perspective3DPlayer {
   speed: number;
 }
 
-export interface Perspective3DMarker {
-  kind: string;
-  x: number;
-  y: number;
-  z: number;
+export interface Perspective3DMarker extends SpectatorMarker {
   colour: string;
-  stale?: boolean;
 }
 
 interface ModelAsset {
@@ -52,6 +48,7 @@ export class PlayerPerspective3D {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly onModelReady: () => void;
   private readonly world: DeadlockWorldScene;
+  private readonly actors: DeadlockActors;
   private readonly playerLayer = new THREE.Group();
   private readonly markerLayer = new THREE.Group();
   private readonly markerGeometry = new THREE.BoxGeometry(1, 1, 1);
@@ -69,6 +66,7 @@ export class PlayerPerspective3D {
   constructor(canvas: HTMLCanvasElement, onModelReady: () => void) {
     this.onModelReady = onModelReady;
     this.world = new DeadlockWorldScene(onModelReady);
+    this.actors = new DeadlockActors(onModelReady);
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
     this.renderer.setPixelRatio(1);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -78,7 +76,7 @@ export class PlayerPerspective3D {
     const keyLight = new THREE.DirectionalLight(0xffffff, 2.5);
     keyLight.position.set(-500, -1200, 2600);
     this.scene.add(keyLight);
-    this.scene.add(this.world.root, this.playerLayer, this.markerLayer);
+    this.scene.add(this.world.root, this.actors.root, this.playerLayer, this.markerLayer);
   }
 
   get status(): string {
@@ -185,6 +183,7 @@ export class PlayerPerspective3D {
     localSlot: number;
     players: Perspective3DPlayer[];
     markers: Perspective3DMarker[];
+    timeSeconds: number;
     localHeroId: number | null;
     floorZ: number;
   }): boolean {
@@ -214,6 +213,7 @@ export class PlayerPerspective3D {
     // Keep a low fallback surface visible while the local city streams in.
     if (this.mapPlane) this.mapPlane.position.z = options.floorZ - (this.world.hasGeometry ? 2048 : 0);
     if (options.localHeroId !== null) void this.getModel(options.localHeroId).catch(() => undefined);
+    const modeled = this.actors.update(options.replayPath, options.markers, this.camera.position, options.timeSeconds);
     while (this.markerMeshes.length < options.markers.length) {
       const mesh = new THREE.Mesh(this.markerGeometry, new THREE.MeshStandardMaterial({ roughness: 0.86 }));
       this.markerMeshes.push(mesh);
@@ -225,7 +225,7 @@ export class PlayerPerspective3D {
         mesh.visible = false;
         return;
       }
-      mesh.visible = true;
+      mesh.visible = !modeled.has(marker.id);
       const height = marker.kind.includes("crate") || marker.kind === "breakable" ? 42
         : marker.kind === "trooper" || marker.kind === "neutral" ? 56
         : marker.kind === "guardian" || marker.kind === "walker" || marker.kind === "mid_boss" ? 110
@@ -276,6 +276,7 @@ export class PlayerPerspective3D {
 
   dispose(): void {
     this.world.reset();
+    this.actors.reset();
     this.renderer.dispose();
     this.mapTexture?.dispose();
     this.mapPlane?.geometry.dispose();
