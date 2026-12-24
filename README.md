@@ -24,6 +24,9 @@ is shortened against loaded world geometry; it is an approximation of the game
 camera. Hero clips follow replay time so seeking is repeatable.
 The camera uses recorded roll when available. Midtown loading prioritizes likely
 street, floor and wall meshes when baked geometry has no placement hint.
+After the first geometry appears, the viewer converts up to four local world
+resources per batch. Repeated placements share an instanced draw where possible;
+mirrored placements remain separate to preserve face orientation.
 Hero conversion includes alternate idle and movement clip names for models that
 do not use the primary names. Models without matching clips remain static.
 When directional clips are available, movement relative to the replayed facing

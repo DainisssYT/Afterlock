@@ -32,9 +32,11 @@ export class SpectatorCameraRig {
       world.updateWorldMatrix(true, true);
       world.traverse((object) => {
         if (!(object instanceof THREE.Mesh)) return;
+        if (object instanceof THREE.InstancedMesh && !object.boundingBox) object.computeBoundingBox();
         if (!object.geometry.boundingBox) object.geometry.computeBoundingBox();
-        if (object.geometry.boundingBox) this.meshes.push({
-          mesh: object, bounds: object.geometry.boundingBox.clone().applyMatrix4(object.matrixWorld),
+        const bounds = object instanceof THREE.InstancedMesh ? object.boundingBox : object.geometry.boundingBox;
+        if (bounds) this.meshes.push({
+          mesh: object, bounds: bounds.clone().applyMatrix4(object.matrixWorld),
         });
       });
     }

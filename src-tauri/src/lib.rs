@@ -961,6 +961,44 @@ async fn prepare_deadlock_world_model(app: tauri::AppHandle, replay_path: String
     }).await.map_err(|error| format!("World model worker failed: {error}"))?
 }
 
+// Export a small group in one converter process. Keep batches bounded because
+// aggregate meshes and their textures can be large. Missing outputs are retried
+// individually by the viewer.
+#[tauri::command]
+async fn prepare_deadlock_world_models(app: tauri::AppHandle, replay_path: String, resources: Vec<String>) -> Result<Vec<Option<String>>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if resources.is_empty() || resources.len() > 4 || resources.iter().any(|resource| {
+            !(resource.starts_with("models/") || resource.starts_with("maps/dl_midtown/worldnodes/")) ||
+            !resource.ends_with(".vmdl") || resource.contains("..") ||
+            !resource.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'/' | b'_' | b'-' | b'.'))
+        }) {
+            return Err("Invalid Midtown model batch.".into());
+        }
+        let _lock = LOCAL_MODEL_EXPORT_LOCK.get_or_init(|| Mutex::new(())).lock()
+            .map_err(|error| format!("Could not lock the local world cache: {error}"))?;
+        let (game, world) = world_cache(&app, &replay_path)?;
+        let output = world.join("models");
+        let paths: Vec<_> = resources.iter().map(|resource| output.join(resource).with_extension("glb")).collect();
+        for map_archive in [true, false] {
+            let missing: Vec<_> = resources.iter().zip(&paths)
+                .filter(|(resource, path)| resource.starts_with("maps/") == map_archive && !path.is_file())
+                .map(|(resource, _)| format!("{resource}_c")).collect();
+            if missing.is_empty() { continue; }
+            let cache = app.path().app_cache_dir().map_err(|error| error.to_string())?.join("Afterlock");
+            let cli = source2viewer_cli(&cache)?;
+            std::fs::create_dir_all(&output).map_err(|error| error.to_string())?;
+            let archive = if map_archive { game.join("maps/dl_midtown.vpk") } else { game.join("pak01_dir.vpk") };
+            // Some resources may fail independently. Inspect the output files
+            // even if the converter reports a nonzero exit status.
+            let _ = Command::new(cli).arg("-i").arg(archive).arg("-o").arg(&output)
+                .arg("--vpk_filepath").arg(missing.join(","))
+                .args(["--gltf_export_format", "glb", "--gltf_export_materials", "--gltf_textures_adapt", "--threads", "2", "--quiet"])
+                .output().map_err(|error| format!("Could not start the world exporter: {error}"))?;
+        }
+        Ok(paths.iter().map(|path| if path.is_file() { path.to_str().map(str::to_string) } else { None }).collect())
+    }).await.map_err(|error| format!("World model batch worker failed: {error}"))?
+}
+
 // Model names follow the installed game's item and NPC definitions. Only known
 // kinds are mapped; unrecognized replay entities retain their marker.
 fn spectator_actor_resource(kind: &str, team: Option<i64>) -> Option<(&'static str, bool)> {
@@ -2177,6 +2215,7 @@ pub fn run() {
             prepare_deadlock_hero_model,
             prepare_deadlock_world_index,
             prepare_deadlock_world_model,
+            prepare_deadlock_world_models,
             prepare_deadlock_spectator_actor
         ])
         .run(tauri::generate_context!())

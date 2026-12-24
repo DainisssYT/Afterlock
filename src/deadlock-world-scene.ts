@@ -69,6 +69,7 @@ function disposeTree(root: THREE.Object3D): void {
   const textures = new Set<THREE.Texture>();
   root.traverse((object) => {
     if (!(object instanceof THREE.Mesh)) return;
+    if (object instanceof THREE.InstancedMesh) object.dispose();
     geometries.add(object.geometry);
     for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
       materials.add(material);
@@ -166,6 +167,7 @@ function makeGroup(asset: GLTF, placements: WorldModel[], camera: THREE.Vector3)
   const bounds = new THREE.Box3();
   const compact = new Map<THREE.BufferGeometry, THREE.BufferGeometry>();
   const tintCache = new Map<THREE.Material, Map<string, THREE.Material>>();
+  const instances = new Map<THREE.Mesh, Map<string, { matrices: THREE.Matrix4[]; tint: number[] }>>();
   asset.scene.updateMatrixWorld(true);
   const primitives = new Map<number, THREE.Mesh>();
   const meshes: THREE.Mesh[] = [];
@@ -184,6 +186,20 @@ function makeGroup(asset: GLTF, placements: WorldModel[], camera: THREE.Vector3)
     const box = source.geometry.boundingBox.clone().applyMatrix4(matrix);
     bounds.union(box);
     if (box.distanceToPoint(camera) > LOAD_DISTANCE + CELL_MARGIN) return;
+    // Mirrored transforms need individual meshes: WebGL instancing cannot
+    // correctly reverse the face winding for just one instance.
+    const key = tint.slice(0, 3).join(",");
+    if (matrix.determinant() > 0) {
+      const variants = instances.get(source) ?? new Map<string, { matrices: THREE.Matrix4[]; tint: number[] }>();
+      const batch = variants.get(key) ?? { matrices: [], tint };
+      batch.matrices.push(matrix.clone());
+      variants.set(key, batch);
+      instances.set(source, variants);
+    } else {
+      emit(source, [matrix], tint);
+    }
+  };
+  const emit = (source: THREE.Mesh, matrices: THREE.Matrix4[], tint: number[]): void => {
     let geometry = compact.get(source.geometry);
     if (!geometry) { geometry = compactGeometry(source.geometry); compact.set(source.geometry, geometry); }
     const material = (original: THREE.Material): THREE.Material => {
@@ -199,10 +215,20 @@ function makeGroup(asset: GLTF, placements: WorldModel[], camera: THREE.Vector3)
       tintCache.set(original, variants);
       return copy;
     };
-    const mesh = new THREE.Mesh(geometry, Array.isArray(source.material)
-      ? source.material.map(material) : material(source.material));
-    mesh.matrixAutoUpdate = false;
-    mesh.matrix.copy(matrix);
+    const materials = Array.isArray(source.material) ? source.material.map(material) : material(source.material);
+    let mesh: THREE.Mesh;
+    if (matrices.length > 1) {
+      const instanced = new THREE.InstancedMesh(geometry, materials, matrices.length);
+      matrices.forEach((matrix, index) => instanced.setMatrixAt(index, matrix));
+      instanced.instanceMatrix.needsUpdate = true;
+      instanced.computeBoundingBox();
+      instanced.computeBoundingSphere();
+      mesh = instanced;
+    } else {
+      mesh = new THREE.Mesh(geometry, materials);
+      mesh.matrixAutoUpdate = false;
+      mesh.matrix.copy(matrices[0]);
+    }
     group.add(mesh);
   };
   for (const model of placements) {
@@ -218,6 +244,9 @@ function makeGroup(asset: GLTF, placements: WorldModel[], camera: THREE.Vector3)
       if (!source) continue;
       add(source, placement(fragment.transform).multiply(source.matrixWorld), fragment.tint);
     }
+  }
+  for (const [source, variants] of instances) {
+    for (const { matrices, tint } of variants.values()) emit(source, matrices, tint);
   }
   group.updateMatrixWorld(true);
   return { group, bounds };
@@ -294,8 +323,7 @@ export class DeadlockWorldScene {
       }
     }
     if (this.busy) return;
-    let next: Entry | undefined;
-    let best = Infinity;
+    const candidates: Array<{ entry: Entry; priority: number }> = [];
     for (const entry of this.entries) {
       if (entry.group || entry.failed) continue;
       const knownDistance = entry.bounds?.distanceToPoint(this.camera);
@@ -308,33 +336,61 @@ export class DeadlockWorldScene {
       // Hints only order exports; actual mesh bounds still control retention.
       const priority = knownDistance !== undefined ? distance
         : Math.min(distance + 500, entry.structure ? 1500 : 9500);
-      if (priority < best) { best = priority; next = entry; }
+      if (Number.isFinite(priority)) candidates.push({ entry, priority });
     }
-    if (!next) return;
-    const selected = next;
+    candidates.sort((a, b) => a.priority - b.priority);
+    if (!candidates.length) return;
+    // Show the first street or wall quickly, then amortize converter startup
+    // across a few nearby resources from the same archive.
+    const mapArchive = candidates[0].entry.resource.startsWith("maps/");
+    const selected = this.hasGeometry
+      ? candidates.filter(({ entry }) => entry.resource.startsWith("maps/") === mapArchive)
+        .slice(0, 4).map(({ entry }) => entry)
+      : [candidates[0].entry];
     this.busy = true;
     const generation = this.generation;
-    void invoke<string>("prepare_deadlock_world_model", { replayPath: path, resource: selected.resource })
-      .then(loadLocalGlb).then((asset) => {
-        if (generation !== this.generation) { disposeTree(asset.scene); return; }
-        tightenBounds(asset);
-        const { group, bounds } = makeGroup(asset, selected.placements, this.camera);
-        releaseSource(asset, group);
-        selected.bounds = bounds;
-        if (!bounds.isEmpty() && bounds.distanceToPoint(this.camera) <= LOAD_DISTANCE + CELL_MARGIN) {
-          selected.group = group;
-          selected.loadedAt = this.camera.clone();
-          if (group.children.length) this.root.add(group);
-        } else {
-          if (bounds.isEmpty()) selected.failed = true;
-          disposeTree(group);
+    void (async () => {
+      let paths: Array<string | null> = [];
+      if (selected.length > 1) {
+        try {
+          paths = await invoke<Array<string | null>>("prepare_deadlock_world_models", {
+            replayPath: path, resources: selected.map((entry) => entry.resource),
+          });
+        } catch {
+          // Retry each resource separately if the batch could not start.
         }
-      }).catch(() => { if (generation === this.generation) selected.failed = true; })
-      .finally(() => {
+      }
+      for (let i = 0; i < selected.length; i++) {
+        if (generation !== this.generation) return;
+        const entry = selected[i];
+        try {
+          const modelPath = paths[i] ?? await invoke<string>("prepare_deadlock_world_model", {
+            replayPath: path, resource: entry.resource,
+          });
+          const asset = await loadLocalGlb(modelPath);
+          if (generation !== this.generation) { disposeTree(asset.scene); return; }
+          tightenBounds(asset);
+          const { group, bounds } = makeGroup(asset, entry.placements, this.camera);
+          releaseSource(asset, group);
+          entry.bounds = bounds;
+          if (!bounds.isEmpty() && bounds.distanceToPoint(this.camera) <= LOAD_DISTANCE + CELL_MARGIN) {
+            entry.group = group;
+            entry.loadedAt = this.camera.clone();
+            if (group.children.length) this.root.add(group);
+          } else {
+            if (bounds.isEmpty()) entry.failed = true;
+            disposeTree(group);
+          }
+          this.changed();
+        } catch {
+          if (generation === this.generation) entry.failed = true;
+        }
+      }
+    })().finally(() => {
         if (generation !== this.generation) return;
         this.busy = false;
         this.changed();
-      });
+    });
   }
 
   private release(entry: Entry): void {
