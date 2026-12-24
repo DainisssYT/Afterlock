@@ -81,7 +81,7 @@ export function interpolateMapObjects(snapshots, timeSeconds) {
       x: object.x + (later.x - object.x) * progress,
       y: object.y + (later.y - object.y) * progress,
       z: object.z + (later.z - object.z) * progress,
-      yaw_radians: yaw,
+      ...(Number.isFinite(yaw) ? { yaw_radians: yaw } : {}),
     };
   });
 }
